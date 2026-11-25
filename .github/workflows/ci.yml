@@ -67,6 +67,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
+      - name: Run Structural Gates
+        working-directory: arma3-sqf-review
+        run: |
+          python -m pytest tests/test_no_absolute_paths.py tests/test_no_stale_references.py tests/test_skill_structure.py -v
+
       - name: Run Pytest Suite
         working-directory: arma3-sqf-review
         env:

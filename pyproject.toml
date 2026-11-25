@@ -35,7 +35,6 @@ linter = [
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
-    "anyio>=4.0.0",
     "platformdirs>=4.0.0",
     "ruff>=0.4.0",
     "sqflint>=0.3.2",
@@ -67,7 +66,7 @@ extraPaths = [
 ]
 
 [tool.setuptools]
-py-modules = ["sqf_models", "sqf_orchestrator"]
+py-modules = ["sqf_models", "sqf_orchestrator", "sqf_wiki_reader", "sync_wiki_cache", "run_sqflint"]
 
 [tool.setuptools.package-dir]
 "" = "skills/arma3-sqf-review/scripts"

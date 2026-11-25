@@ -1,4 +1,0 @@
-# Dependencias para los scripts del plugin arma3-sqf-review
-# El motor de scripts utiliza exclusivamente la biblioteca estándar de Python (>=3.11).
-# Se recomienda instalar sqflint para el análisis estático determinista:
-sqflint>=0.3.2

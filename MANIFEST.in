@@ -1,0 +1,28 @@
+# Manifiesto de distribución de arma3-sqf-review
+
+# Inclusiones explícitas
+include plugin.json
+include LICENSE
+include README.md
+include CHANGELOG.md
+include CONTRIBUTING.md
+include pyproject.toml
+include requirements.txt
+include requirements-dev.txt
+
+recursive-include skills *.md *.py *.txt *.yaml *.sh *.json
+recursive-include agents *.md
+recursive-include rules *.md
+recursive-include tests *.py *.json
+
+# Exclusiones de empaquetado (deben ir DESPUÉS de las inclusiones para tener efecto en setuptools)
+prune .pytest_cache
+prune .ruff_cache
+prune __pycache__
+prune */__pycache__
+prune */*/__pycache__
+prune */*/*/__pycache__
+
+global-exclude *.pyc *.pyo *.pyd
+global-exclude *.db *.sqlite *.db-journal *.db-wal
+global-exclude *.bak *.tmp *.log

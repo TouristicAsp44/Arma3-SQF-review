@@ -127,7 +127,7 @@ python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz> --mode
 ### Requisitos Previos
 - **Python**: 3.11 o superior.
 - **Antigravity** o **Gemini CLI**.
-- *(Opcional pero muy recomendado)* **`sqflint`**: Linter nativo de SQF. Puede instalarse vía binario o mediante `cargo install sqflint`.
+- *(Opcional pero muy recomendado)* **`sqflint`**: Linter nativo de SQF en Python. Puede instalarse como extra del paquete mediante `pip install .[linter]` (o directamente con `pip install "sqflint>=0.3.2"`).
 
 ### Instalación en Antigravity
 Clona o copia el repositorio dentro del directorio de plugins de Antigravity:

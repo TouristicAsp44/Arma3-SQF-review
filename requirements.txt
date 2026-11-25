@@ -1,2 +1,16 @@
-# Dependencia opcional recomendada para análisis estático SQF
-sqflint>=0.3.2
+# Dependencias de `arma3-sqf-review` (consolidado).
+#
+# RUNTIME: El motor de scripts usa EXCLUSIVAMENTE la biblioteca estándar de Python (>=3.11).
+# dependencies = [] en pyproject.toml (cero dependencias obligatorias).
+#
+# DEPENDENCIA OPCIONAL DE ANÁLISIS ESTÁTICO (ver [project.optional-dependencies].linter):
+# Si sqflint no está instalado, el motor reporta SQFLINT_NO_DISPONIBLE -> NO VERIFICADO
+# (comportamiento soportado y transparente, no es un error).
+#
+# Para instalar con soporte de linter opcional:
+#   pip install .[linter]
+#   o descomentar la línea siguiente:
+# sqflint>=0.3.2
+#
+# Para desarrollo y pruebas completas (ver requirements-dev.txt o pip install .[dev]):
+#   pip install -r requirements-dev.txt
