@@ -1,0 +1,20 @@
+{
+  "golden_id": "g01b_p01_syntax_error",
+  "descripcion": "P0 #1: Error de sintaxis SQF por corchete sin cerrar",
+  "categoria_principal": 1,
+  "determinista": true,
+  "modo_esperado": "Micro",
+  "bloqueantes_esperados": 1,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "code.sqf",
+  "hallazgos": [
+    {
+      "categoria": 1,
+      "archivo": "code.sqf",
+      "linea": 4,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "Sintaxis",
+      "descripcion": "Error de sintaxis SQF (corchete sin cerrar)"
+    }
+  ]
+}

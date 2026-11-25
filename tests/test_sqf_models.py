@@ -364,7 +364,7 @@ def test_parse_sqflint_output_directory_file_sources_no_scope_false_positive(tmp
 
     assert len(findings) == 2
     for finding in findings:
-        assert finding.severity != "BLOQUEANTE"
+        assert finding.severity == "INFO"
         assert finding.discipline == "Biki"
 
 
@@ -482,5 +482,65 @@ def test_mode_query_detects_description_ext_and_config_cpp(tmp_path: Path, capsy
     out = capsys.readouterr().out
     assert rc == 0
     assert "MODO: Estándar" in out
+
+
+def test_parse_sqflint_output_biki_status_ok_is_info_not_sugerencia():
+    """Demuestra que comandos oficiales válidos (status='ok', casing exacto) se clasifican como INFO y no inflan sugerencias/bloqueantes (B1)."""
+    from sqf_models import format_findings_report, parse_sqflint_output
+
+    source_code = 'playSoundUI ["click", 1];\n'
+    stdout = 'test.sqf:1: error: can\'t interpret statement (missing ;?): <Variable(playSoundUI)> <Array>\n'
+    findings = parse_sqflint_output(rc=1, stdout=stdout, source_code=source_code)
+
+    assert len(findings) == 1
+    assert findings[0].severity == "INFO"
+    assert findings[0].discipline == "Biki"
+    assert "Comando oficial válido según Biki: playSoundUI" in findings[0].description
+
+    report = format_findings_report(findings)
+    assert "[INFO] test.sqf:1 (Biki):" in report
+    assert "RESUMEN: bloqueantes=0; sugerencias=0; no_verificado=0" in report
+
+
+def test_parse_sqflint_output_biki_deprecated_broken_and_divergent_casing():
+    """Demuestra que deprecated mantiene SUGERENCIA y broken/casing divergente mantienen BLOQUEANTE (B1)."""
+    from sqf_models import format_findings_report, parse_sqflint_output
+
+    # Deprecated -> SUGERENCIA (Biki)
+    f_dep = parse_sqflint_output(
+        rc=1,
+        stdout='test.sqf:1: error: can\'t interpret statement: <Variable(buttonSetAction)> <Array>\n',
+        source_code='buttonSetAction [1, "hint 1"];\n',
+    )
+    assert len(f_dep) == 1
+    assert f_dep[0].severity == "SUGERENCIA"
+    assert f_dep[0].discipline == "Biki"
+    assert "deprecado" in f_dep[0].description
+    assert "RESUMEN: bloqueantes=0; sugerencias=1; no_verificado=0" in format_findings_report(f_dep)
+
+    # Broken -> BLOQUEANTE (Biki)
+    f_broken = parse_sqflint_output(
+        rc=1,
+        stdout='test.sqf:1: error: can\'t interpret statement: <Variable(addPublicVariableEventHandler)> <Array>\n',
+        source_code='"TAG_x" addPublicVariableEventHandler {};\n',
+    )
+    assert len(f_broken) == 1
+    assert f_broken[0].severity == "BLOQUEANTE"
+    assert f_broken[0].discipline == "Biki"
+    assert "ROTO (broken)" in f_broken[0].description
+    assert "RESUMEN: bloqueantes=1; sugerencias=0; no_verificado=0" in format_findings_report(f_broken)
+
+    # Casing divergente -> BLOQUEANTE (Sintaxis)
+    f_case = parse_sqflint_output(
+        rc=1,
+        stdout='test.sqf:1: error: can\'t interpret statement: <Variable(setpos)> <Array>\n',
+        source_code='player setpos [0,0,0];\n',
+    )
+    assert len(f_case) == 1
+    assert f_case[0].severity == "BLOQUEANTE"
+    assert f_case[0].discipline == "Sintaxis"
+    assert "casing divergente" in f_case[0].description
+    assert "RESUMEN: bloqueantes=1; sugerencias=0; no_verificado=0" in format_findings_report(f_case)
+
 
 

@@ -1,0 +1,11 @@
+{
+  "golden_id": "g09_clean_modern_commands",
+  "descripcion": "Control limpio con comandos modernos (apply, select, getPosATL, distanceSqr) y cero falsos positivos",
+  "categoria_principal": 0,
+  "determinista": true,
+  "modo_esperado": "Micro",
+  "bloqueantes_esperados": 0,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "code.sqf",
+  "hallazgos": []
+}

@@ -13,7 +13,7 @@ Es la fuente canónica de las **reglas de escritura** del equipo.
 3. Nombres: camelCase, significativos; `_i` solo en índices; constantes `MAYUS_CON_GUION`; globales y claves `setVariable` con prefijo `TAG_`; funciones `TAG_fnc_nombre`.
 4. Funciones globales: `compileFinal` o CfgFunctions. Sin código ejecutable suelto en variables globales.
 5. `call` por defecto (cero sobrecoste de scheduler); `spawn` solo si hace falta suspensión (`sleep`, `uiSleep`, `waitUntil`).
-   - **Contextos UNSCHEDULED (`canSuspend == false`)**: `preInit` (`preInit = 1`), Event Handlers del motor (`addEventHandler`, `addMissionEventHandler`), `remoteExecCall`, y funciones atómicas ejecutadas en `call` dentro de ellos. NUNCA usar `sleep`, `uiSleep` ni `waitUntil` en unscheduled (provoca error de script inmediato o detención silenciosa).
+   - **Contextos UNSCHEDULED (`canSuspend == false`)**: `preInit` (`preInit = 1`), Event Handlers del motor (`addEventHandler`, `addMissionEventHandler`), `remoteExecCall`, callbacks de `CBA_fnc_addPerFrameHandler` (si `CBA: sí`), y funciones atómicas ejecutadas en `call` dentro de ellos. NUNCA usar `sleep`, `uiSleep` ni `waitUntil` en unscheduled (provoca error de script inmediato o detención silenciosa).
    - **Contextos SCHEDULED (`canSuspend == true`)**: `init.sqf`, `initServer.sqf`, `initPlayerLocal.sqf`, `initPlayerServer.sqf`, funciones `postInit` (`postInit = 1`), y scripts ejecutados mediante `spawn` o `execVM`.
    - **Regla de arranque en scripts de inicialización**: Aunque `init.sqf`, `initServer.sqf` y `postInit` se ejecutan en entorno scheduled, se PROHÍBE el uso de `sleep` o `waitUntil` bloqueantes prolongados en su flujo principal para evitar retrasar el arranque de la misión o congelar la pantalla de carga de los jugadores. Toda espera prolongada o bucle continuo debe delegarse a un `spawn` desacoplado o a un Per-Frame Handler (PFH).
    - **`sleep` vs `uiSleep`**: Ambos requieren obligatoriamente un entorno scheduled (`canSuspend == true`). `sleep` se rige por el tiempo de simulación (`time`) y se pausa con el menú de pausa o con `accTime == 0`. `uiSleep` se rige por el tiempo de sistema (`uiTime` / `diag_tickTime`) y continúa contando durante pausas, briefings o pantallas de carga. Ninguno funciona en unscheduled.
@@ -29,7 +29,12 @@ Es la fuente canónica de las **reglas de escritura** del equipo.
    - Fuente oficial: https://community.bistudio.com/wiki/Arma_3:_CfgRemoteExec (consultado 2026-10-03: VERIFICADO).
 9. Sin `diag_log`/debug residual en la entrega (o tras una macro/flag `TAG_debug`).
 10. Rendimiento: bucles persistentes con cadencia y condición de salida; sin escaneos globales (`allUnits`, `allMissionObjects`, `nearestObjects` grandes) dentro de bucles o EH frecuentes; `pushBack` en vez de `_a = _a + [x]`; guardar el handle de todo `spawn` de larga vida; todo `addEventHandler` y objeto/grupo creado tiene su limpieza.
-11. Interfaz en servidor dedicado: los comandos de interfaz, hint, hintC, titleText, cutText, dialog, createDialog, ctrlCreate, displayCtrl, findDisplay, uiNamespace, ppEffect y afines, no se usan en ninguna ruta que pueda ejecutarse en el servidor, y una guarda if hasInterface no los legitima, porque la guarda solo evita el error y no el trabajo inutil. Si hace falta retroalimentacion visual, va por remoteExec al cliente.
+11. Interfaz en servidor dedicado: los comandos de interfaz, hint, hintC, titleText, cutText, dialog, createDialog, ctrlCreate, displayCtrl, findDisplay, uiNamespace, ppEffect y afines, no se usan en ninguna ruta que pueda ejecutarse en el servidor, y una guarda if hasInterface no los legitima, porque la guarda solo evita el error y no el trabajo inutil. Si hace falta retroalimentacion visual, va por remoteExec al cliente. Cuando el proyecto incluya archivos `.hpp` o UI de cliente (`RscTitles`, `createDialog`, `uiNamespace`), cargar y aplicar [ui-hpp.md](ui-hpp.md).
+
+## Headless Client (HC) avanzado
+- **Detección estándar**: identificar un Headless Client exclusivamente con `!hasInterface && !isServer` (nunca asumir que el HC es servidor ni que tiene `player`/UI).
+- **Transferencia de grupos IA**: usar **`setGroupOwner`** (ejecutado en el servidor con el `owner` del HC) para transferir grupos de IA completos, **no `setOwner`** sobre unidades sueltas (el motor devuelve la localidad al propietario del grupo y rompe waypoints/órdenes).
+- **Recuperación ante desconexión de HC**: al caer un HC, el servidor recupera automáticamente el ownership de los grupos transferidos, pero los bucles/EHs locales que corrían en el HC se pierden. Registrar el Mission Event Handler `HandleDisconnect` en el servidor (para detectar la baja del slot HC y reasignar grupos a otro HC o al servidor) y/o el Event Handler `Local` en unidades/grupos para re-enganchar lógica local tras cualquier cambio de localidad.
 
 ## Cabecera de función (BI-style, en español)
 ```
@@ -53,7 +58,7 @@ El código debe adaptarse estrictamente al **Perfil del Proyecto** (`CBA: sí/no
 ## Checklist de autoverificación (modo Micro, obligatorio antes de entregar)
 - [ ] Todas las locales con `private`/`params`; params tipados si es función.
 - [ ] Sin comandos de interfaz en rutas de servidor, ni siquiera con guarda `hasInterface`.
-- [ ] Sin `sleep`/`uiSleep`/`waitUntil` en contexto unscheduled (`preInit`, EHs, `remoteExecCall`).
+- [ ] Sin `sleep`/`uiSleep`/`waitUntil` en contexto unscheduled (`preInit`, EHs, `remoteExecCall`, callbacks de `CBA_fnc_addPerFrameHandler`).
 - [ ] Sin `sleep` o esperas bloqueantes prolongadas en el hilo principal de `init.sqf`, `initServer.sqf` o `postInit`.
 - [ ] Respetar perfil CBA/ACE3: sin dependencias silenciosas si `CBA: no`/`ACE3: no`; ver `cba-ace3.md` si aplica.
 - [ ] Funciones remotas (`remoteExec`/`remoteExecCall`) declaradas en whitelist `CfgRemoteExec >> Functions` (`mode = 1`).

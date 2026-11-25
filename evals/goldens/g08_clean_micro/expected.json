@@ -1,0 +1,11 @@
+{
+  "golden_id": "g08_clean_micro",
+  "descripcion": "Control limpio Micro: función pura con params tipados y private, sin señales de red ni scheduler",
+  "categoria_principal": 0,
+  "determinista": true,
+  "modo_esperado": "Micro",
+  "bloqueantes_esperados": 0,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "code.sqf",
+  "hallazgos": []
+}

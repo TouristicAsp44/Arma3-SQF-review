@@ -72,6 +72,11 @@ jobs:
         run: |
           python -m pytest tests/test_no_absolute_paths.py tests/test_no_stale_references.py tests/test_skill_structure.py -v
 
+      - name: Run Golden SQF Suite
+        working-directory: arma3-sqf-review
+        run: |
+          python -m pytest tests/test_goldens.py -v
+
       - name: Run Pytest Suite
         working-directory: arma3-sqf-review
         env:

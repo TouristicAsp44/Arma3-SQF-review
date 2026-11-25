@@ -1,0 +1,18 @@
+class CfgRemoteExec
+{
+    class Functions
+    {
+        mode = 1;
+        jip = 0;
+
+        class TAG_fnc_safeNotify
+        {
+            allowedTargets = 1;
+        };
+    };
+
+    class Commands
+    {
+        mode = 1;
+    };
+};

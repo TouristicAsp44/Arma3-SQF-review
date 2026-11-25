@@ -1,0 +1,20 @@
+{
+  "golden_id": "g02_p02_init_blocking_loop",
+  "descripcion": "P0 #2: Softlock y bucle infinito sin cadencia bloqueando initServer.sqf",
+  "categoria_principal": 2,
+  "determinista": false,
+  "modo_esperado": "Estándar",
+  "bloqueantes_esperados": 1,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "initServer.sqf",
+  "hallazgos": [
+    {
+      "categoria": 2,
+      "archivo": "initServer.sqf",
+      "linea": 4,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "Softlock / Init",
+      "descripcion": "waitUntil sin timeout y bucle while sin cadencia bloqueando el hilo principal de initServer.sqf"
+    }
+  ]
+}

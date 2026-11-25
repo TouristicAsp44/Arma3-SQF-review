@@ -20,7 +20,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from sqf_wiki_reader import (
+from sqf_wiki_reader import (  # noqa: E402
     get_command,
     get_data_git_sha,
     get_function,
@@ -28,18 +28,32 @@ from sqf_wiki_reader import (
 )
 
 DEFAULT_CACHE_PATH = SCRIPT_DIR.parent / "references" / "wiki-cache.md"
-BACKUP_DIR = Path(
-    os.environ.get(
-        "ARMA3_BACKUP_DIR",
-        str(Path.home() / ".gemini" / "antigravity" / "backups" / "arma3-sqf-review" / "references"),
-    )
-)
+BACKUP_DIR_ENV_VAR = "SQF_WIKI_BACKUP_DIR"
+MIN_CACHE_ROWS = 31
+
+
+def resolve_backup_dir(backup_dir: str | Path | None = None) -> Path | None:
+    """Resuelve la ruta opcional de respaldo desde CLI (`--backup-dir`) o `SQF_WIKI_BACKUP_DIR`."""
+    if backup_dir is not None and str(backup_dir).strip():
+        return Path(backup_dir)
+    env_val = os.environ.get(BACKUP_DIR_ENV_VAR, "").strip()
+    if env_val:
+        return Path(env_val)
+    return None
+
+
+def _find_col(header_cells: list[str], candidates: tuple[str, ...]) -> int | None:
+    for name in candidates:
+        if name in header_cells:
+            return header_cells.index(name)
+    return None
 
 
 def sync_cache(
     cache_path: Path,
     dry_run: bool = False,
     wiki_path: str | None = None,
+    backup_dir: str | Path | None = None,
 ) -> tuple[bool, str]:
     if not cache_path.exists():
         return False, f"Error: no existe el archivo {cache_path}"
@@ -53,7 +67,7 @@ def sync_cache(
 
     table_header_idx = -1
     for idx, line in enumerate(lines):
-        if line.startswith("| Comando |"):
+        if line.startswith("| Comando"):
             table_header_idx = idx
             break
 
@@ -61,18 +75,23 @@ def sync_cache(
         return False, "Error: no se encontró la cabecera de la tabla en wiki-cache.md"
 
     header_cells = [c.strip() for c in lines[table_header_idx].split("|")[1:-1]]
-    try:
-        header_cells.index("Comando")
-        col_sintaxis = header_cells.index("Sintaxis")
-        col_arg = header_cells.index("Arg")
-        col_efe = header_cells.index("Efe")
-        header_cells.index("Nota MP / Restricciones")
-        col_url = header_cells.index("URL Biki")
-        col_estado = header_cells.index("Estado")
-        col_consultado = header_cells.index("Consultado")
-        col_fuente = header_cells.index("Fuente")
-    except ValueError as e:
-        return False, f"Error en estructura de columnas de la tabla: {e}"
+    col_cmd = _find_col(header_cells, ("Comando / Slug", "Comando"))
+    col_arg = _find_col(header_cells, ("Arg (AL/AG)", "Arg"))
+    col_efe = _find_col(header_cells, ("Efecto (EL/EG)", "Efe"))
+    col_nota = _find_col(header_cells, ("Nota", "Nota MP / Restricciones"))
+
+    if None in (col_cmd, col_arg, col_efe, col_nota):
+        return (
+            False,
+            "Error en estructura de columnas de la tabla: se requieren columnas de Comando, Arg, Efecto y Nota",
+        )
+
+    assert col_arg is not None and col_efe is not None
+    col_sintaxis = _find_col(header_cells, ("Sintaxis",))
+    col_url = _find_col(header_cells, ("URL Biki",))
+    col_estado = _find_col(header_cells, ("Estado",))
+    col_consultado = _find_col(header_cells, ("Consultado",))
+    col_fuente = _find_col(header_cells, ("Fuente",))
 
     filas_verificadas = 0
     filas_ausentes = 0
@@ -101,8 +120,8 @@ def sync_cache(
         if info:
             filas_verificadas += 1
 
-            # 1. Sintaxis (solo celda vacía o guión)
-            if not cells[col_sintaxis] or cells[col_sintaxis] == "-":
+            # 1. Sintaxis (solo si la columna existe y está vacía o con guión)
+            if col_sintaxis is not None and (not cells[col_sintaxis] or cells[col_sintaxis] == "-"):
                 syntaxes = info.get("syntaxes", [])
                 if syntaxes and isinstance(syntaxes, list):
                     first_syn = syntaxes[0].get("syntax", "")
@@ -111,7 +130,7 @@ def sync_cache(
                 if not cells[col_sintaxis] or cells[col_sintaxis] == "-":
                     cells[col_sintaxis] = f"`{info.get('canonical_name', cmd_name)}`"
 
-            # 2. Localidad: Arg y Efe (solo celda vacía o guión)
+            # 2. Localidad: Arg y Efecto (solo celda vacía o guión)
             loc = info.get("locality", {})
             if isinstance(loc, dict):
                 arg_val = loc.get("argument")
@@ -128,32 +147,39 @@ def sync_cache(
                     elif efe_val == "local":
                         cells[col_efe] = "EL"
 
-            # 3. URL Biki (solo celda vacía o guión)
-            if not cells[col_url] or cells[col_url] == "-" or not cells[col_url].startswith("https://community.bistudio.com/wiki/"):
+            # 3. Columnas de procedencia por fila (solo si existen en formato legado)
+            if col_url is not None and (
+                not cells[col_url]
+                or cells[col_url] == "-"
+                or not cells[col_url].startswith("https://community.bistudio.com/wiki/")
+            ):
                 cells[col_url] = info.get("url") or f"https://community.bistudio.com/wiki/{info.get('canonical_name', cmd_name)}"
 
-            # 4. Estado: actualizar a VERIFICADO
-            cells[col_estado] = "VERIFICADO"
+            if col_estado is not None:
+                cells[col_estado] = "VERIFICADO"
 
-            # 5. Consultado (solo si vacía o guión)
-            if not cells[col_consultado] or cells[col_consultado] == "-":
+            if col_consultado is not None and (not cells[col_consultado] or cells[col_consultado] == "-"):
                 cells[col_consultado] = today_str
 
-            # 6. Fuente: inyectar SHA en runtime (si vacía o guión)
-            if not cells[col_fuente] or cells[col_fuente] == "-":
+            if col_fuente is not None and (not cells[col_fuente] or cells[col_fuente] == "-"):
                 cells[col_fuente] = f"a3ref (commit: {data_sha})"
         else:
             filas_ausentes += 1
-            cells[col_estado] = "NO VERIFICADO"
+            if col_estado is not None:
+                cells[col_estado] = "NO VERIFICADO"
 
         new_lines[i] = "| " + " | ".join(cells) + " |"
 
     total_filas_tabla = row_count
-    if filas_verificadas + filas_ausentes + filas_no_revisadas != total_filas_tabla or total_filas_tabla != 31:
+    if (
+        filas_verificadas + filas_ausentes + filas_no_revisadas != total_filas_tabla
+        or total_filas_tabla < MIN_CACHE_ROWS
+    ):
         return False, (
             f"Violación de invariante de conservación de filas: "
             f"verificadas ({filas_verificadas}) + ausentes ({filas_ausentes}) + "
-            f"no revisadas ({filas_no_revisadas}) != total ({total_filas_tabla}), esperado exactamente 31"
+            f"no revisadas ({filas_no_revisadas}) != total ({total_filas_tabla}), "
+            f"esperado >= {MIN_CACHE_ROWS}"
         )
 
     summary_msg = (
@@ -165,33 +191,48 @@ def sync_cache(
     if dry_run:
         return True, f"[DRY-RUN] {summary_msg} (Sin escrituras en disco)."
 
-    # Crear respaldo obligatorio antes de escribir
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    ts_bak = BACKUP_DIR / f"wiki-cache.md.{ts}.bak"
-    latest_bak = BACKUP_DIR / "wiki-cache.md.bak.latest"
-    shutil.copyfile(cache_path, ts_bak)
-    shutil.copyfile(cache_path, latest_bak)
+    # Crear respaldo externo opcional si se configuró --backup-dir o SQF_WIKI_BACKUP_DIR
+    resolved_backup_dir = resolve_backup_dir(backup_dir)
+    backup_note = "sin respaldo externo; configure SQF_WIKI_BACKUP_DIR o --backup-dir para respaldar"
+    if resolved_backup_dir is not None:
+        resolved_backup_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts_bak = resolved_backup_dir / f"wiki-cache.md.{ts}.bak"
+        latest_bak = resolved_backup_dir / "wiki-cache.md.bak.latest"
+        shutil.copyfile(cache_path, ts_bak)
+        shutil.copyfile(cache_path, latest_bak)
 
-    if not ts_bak.exists() or ts_bak.stat().st_size != cache_path.stat().st_size:
-        return False, f"Error: Falló la creación del respaldo externo en {ts_bak}"
+        if not ts_bak.exists() or ts_bak.stat().st_size != cache_path.stat().st_size:
+            return False, f"Error: Falló la creación del respaldo externo en {ts_bak}"
+        backup_note = f"respaldado en {ts_bak.name}"
 
     # Escritura atómica mediante archivo .tmp
     tmp_path = cache_path.with_suffix(".tmp")
     tmp_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
     tmp_path.replace(cache_path)
 
-    return True, f"[EXITO] {summary_msg} (Archivo wiki-cache.md actualizado y respaldado en {ts_bak.name})."
+    return True, f"[EXITO] {summary_msg} (Archivo wiki-cache.md actualizado; {backup_note})."
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Sincronizador de wiki-cache.md con la réplica a3ref")
     parser.add_argument("--dry-run", action="store_true", help="Simulación sin modificar archivos en disco")
     parser.add_argument("--target", type=str, default=str(DEFAULT_CACHE_PATH), help="Ruta al archivo wiki-cache.md")
     parser.add_argument("--wiki-path", type=str, default=None, help="Ruta personalizada a la base de datos data")
+    parser.add_argument(
+        "--backup-dir",
+        type=str,
+        default=None,
+        help=f"Directorio opcional para respaldos previos (por defecto toma {BACKUP_DIR_ENV_VAR} si existe)",
+    )
 
     args = parser.parse_args()
-    ok, msg = sync_cache(Path(args.target), dry_run=args.dry_run, wiki_path=args.wiki_path)
+    ok, msg = sync_cache(
+        Path(args.target),
+        dry_run=args.dry_run,
+        wiki_path=args.wiki_path,
+        backup_dir=args.backup_dir,
+    )
     print(msg)
     sys.exit(0 if ok else 1)
 

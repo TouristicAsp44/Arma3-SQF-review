@@ -1,0 +1,21 @@
+{
+  "golden_id": "g05_p05_remoteexec_whitelist",
+  "descripcion": "P0 #5: remoteExec hacia función ausente en CfgRemoteExec >> Functions (mode = 1)",
+  "categoria_principal": 5,
+  "determinista": false,
+  "modo_esperado": "Estándar",
+  "bloqueantes_esperados": 1,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "code.sqf",
+  "archivos_config": ["description.ext"],
+  "hallazgos": [
+    {
+      "categoria": 5,
+      "archivo": "code.sqf",
+      "linea": 4,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "CfgRemoteExec",
+      "descripcion": "TAG_fnc_unauthorizedBroadcast invocada vía remoteExec sin estar en la whitelist de description.ext"
+    }
+  ]
+}

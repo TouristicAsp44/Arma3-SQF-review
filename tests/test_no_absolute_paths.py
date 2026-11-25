@@ -66,11 +66,6 @@ STANDARD_USER_DISCOVERY_ALLOWLIST = {
     "skills/arma3-sqf-review/scripts/sqf_wiki_reader.py",
 }
 
-# TODO(T3.2): eliminar esta allowlist temporal al migrar BACKUP_DIR de sync_wiki_cache.py en Fase 3.
-TEMP_T32_ALLOWLIST = {
-    "skills/arma3-sqf-review/scripts/sync_wiki_cache.py",
-}
-
 
 def _iter_productive_files(base_dirs: tuple[Path, ...] | None = None) -> list[Path]:
     roots = base_dirs if base_dirs is not None else (REPO_ROOT,)
@@ -113,7 +108,7 @@ def test_no_machine_local_absolute_paths() -> None:
 
 def test_no_hardcoded_gemini_home_in_productive_files() -> None:
     """El código y la documentación interna (`skills/`, `agents/`, `rules/`) no hardcodean `~/.gemini/`."""
-    allowed = STANDARD_USER_DISCOVERY_ALLOWLIST | TEMP_T32_ALLOWLIST
+    allowed = STANDARD_USER_DISCOVERY_ALLOWLIST
     offenders: list[str] = []
 
     for path in _iter_productive_files(PRODUCTIVE_GEMINI_DIRS):

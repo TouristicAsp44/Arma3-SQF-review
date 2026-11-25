@@ -1,0 +1,16 @@
+// Configuración insegura: mode = 2 habilita ejecución remota arbitraria y expone call/spawn
+class CfgRemoteExec
+{
+    class Functions
+    {
+        mode = 2;
+        jip = 1;
+    };
+
+    class Commands
+    {
+        mode = 2;
+        class call { allowedTargets = 0; };
+        class spawn { allowedTargets = 0; };
+    };
+};

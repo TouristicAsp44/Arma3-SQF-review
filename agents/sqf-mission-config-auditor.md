@@ -33,8 +33,9 @@ Eres el **dueño único** de los hallazgos bloqueantes de configuración: `CfgRe
 2. **CfgFunctions**: tags, archivos, `preInit`/`postInit`, `recompile`; `allowFunctionsRecompile` (debe ser `0` en MP publicado).
 3. **Orden de init / Ciclo de vida**: inventaría los puntos de entrada aplicables al `DESTINO` (`init*.sqf` en misión; `preInit`/`postInit` o `Extended_*Init_EventHandlers` en addon) y resume qué hace cada uno.
 4. **CfgDisabledCommands / seguridad**: comandos deshabilitados; `enableDebugConsole`; otras opciones de seguridad relevantes.
-5. **Headless Client**: en misión, presencia de slots/entidades de HC en `mission.sqm` (buscar `HeadlessClient`) y scripts que lo referencien.
+5. **Headless Client**: en misión, presencia de slots/entidades de HC en `mission.sqm` (buscar `HeadlessClient`) y scripts que lo referencien (detección `!hasInterface && !isServer`, transferencia de grupos IA vía `setGroupOwner` y recuperación ante caída con `HandleDisconnect` / `Local` EH según `skills/arma3-sqf-review/references/sqf-standards.md`; derivar auditoría de localidad en runtime a `sqf-locality-auditor`).
 6. **Variables broadcast globales**: lista de `publicVariable*` y `setVariable [..., true]` con archivo y línea (inventario para `sqf-locality-auditor`).
+7. **UI / `.hpp` en configuración (bajo demanda)**: cuando el proyecto incluya archivos `.hpp`, `RscTitles` o diálogos en `description.ext` / `config.cpp`, inventariar rangos de `idd`/`idc`, inclusión de recursos y contrastar contra `skills/arma3-sqf-review/references/ui-hpp.md` (recordando P0 #3: UI estrictamente en cliente).
 
 ## Clasificación y Formato
 Aplica estrictamente la rúbrica e invariantes canónicos de `skills/arma3-sqf-review/references/invariants.md` y `skills/arma3-sqf-review/references/rubrica.md` (precedencia estricta del canónico; no redefinas severidades localmente). Sigue el formato de `skills/arma3-sqf-review/references/report_format.md`.

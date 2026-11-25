@@ -1,0 +1,21 @@
+{
+  "golden_id": "g05b_p05_cfgremoteexec_insecure",
+  "descripcion": "P0 #5: CfgRemoteExec en description.ext con mode = 2 y comandos arbitrarios (call/spawn)",
+  "categoria_principal": 5,
+  "determinista": false,
+  "modo_esperado": "Estándar",
+  "bloqueantes_esperados": 1,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "description.ext",
+  "archivos_config": ["description.ext"],
+  "hallazgos": [
+    {
+      "categoria": 5,
+      "archivo": "description.ext",
+      "linea": 6,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "CfgRemoteExec",
+      "descripcion": "CfgRemoteExec con mode = 2 permite ejecución remota arbitraria en MP publicado"
+    }
+  ]
+}

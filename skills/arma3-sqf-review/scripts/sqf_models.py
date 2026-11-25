@@ -29,7 +29,7 @@ class ScopeStatus(Enum):
 
 @dataclass
 class SQFFinding:
-    severity: Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO"]
+    severity: Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO", "INFO"]
     file: str
     line: int
     description: str
@@ -244,7 +244,7 @@ def parse_sqflint_output(
             # Si el mensaje es un aviso de ámbito, la severidad es BLOQUEANTE y la
             # disciplina es Scope, independientemente de si incluye marcas <Variable(...)>.
             if is_scope:
-                severity: Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO"] = "BLOQUEANTE"
+                severity: Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO", "INFO"] = "BLOQUEANTE"
                 discipline = "Scope"
             elif cmd_name:
                 effective_source = _resolve_source(file_path)
@@ -275,7 +275,7 @@ def parse_sqflint_output(
                                 rep = ", ".join(wiki_info["replaced_by"]) if wiki_info.get("replaced_by") else "sin sustituto"
                                 msg = f"Comando oficial deprecado: {canonical} (reemplazado por: {rep}; ver {wiki_info['url']})"
                             else:
-                                severity = "SUGERENCIA"
+                                severity = "INFO"
                                 discipline = "Biki"
                                 ver = wiki_info.get("version", "versión no disponible en el snapshot")
                                 msg = f"Comando oficial válido según Biki: {canonical} (desde v{ver}; ver {wiki_info['url']})"

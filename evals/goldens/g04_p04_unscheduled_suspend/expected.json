@@ -1,0 +1,20 @@
+{
+  "golden_id": "g04_p04_unscheduled_suspend",
+  "descripcion": "P0 #4: Uso de sleep y waitUntil dentro de addMissionEventHandler (contexto unscheduled)",
+  "categoria_principal": 4,
+  "determinista": false,
+  "modo_esperado": "Estándar",
+  "bloqueantes_esperados": 1,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "code.sqf",
+  "hallazgos": [
+    {
+      "categoria": 4,
+      "archivo": "code.sqf",
+      "linea": 4,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "Contexto Unscheduled",
+      "descripcion": "Suspensión con sleep/waitUntil en Event Handler unscheduled (canSuspend == false)"
+    }
+  ]
+}

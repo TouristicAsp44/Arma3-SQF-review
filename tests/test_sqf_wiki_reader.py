@@ -19,12 +19,27 @@ Cubre todas las ramas de decisión:
 """
 
 import inspect
+import json
 import re
 from enum import Enum
 from pathlib import Path
 
+import pytest
+import sqf_wiki_reader
+import wiki_db_builder
 from sqf_wiki_reader import (
+    clear_caches,
+    format_synthetic,
+    get_command,
+    get_data_git_sha,
+    get_dataset_sha,
+    get_dataset_updated_timestamp,
+    get_db_resolution_level,
+    get_function,
+    get_topic,
+    is_degraded_mode,
     lookup_syntax_symbol,
+    search_wiki,
 )
 
 try:
@@ -207,3 +222,260 @@ def test_15_wrapper_rc3_no_verificado():
     assert len(findings) == 1
     assert findings[0].severity == "NO_VERIFICADO"
     assert findings[0].discipline == "Sintaxis"
+
+
+def _create_mini_a3ref_dataset(data_dir: Path) -> None:
+    """Crea un dataset a3ref JSON mínimo para pruebas unitarias de SQLite + FTS5."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    updated_ts = "2026-11-25T00:00:00Z"
+
+    commands_data = {
+        "updated": updated_ts,
+        "items": [
+            {
+                "name": "setPos",
+                "title": "setPos",
+                "type": "command",
+                "url": "https://community.bistudio.com/wiki/setPos",
+                "revid": 1001,
+                "updated": updated_ts,
+                "status": "ok",
+                "groups": ["Object Manipulation"],
+                "games": {"arma3": "0.50"},
+                "since": "0.50",
+                "arma3_since": "0.50",
+                "description": "Sets the object position in AGL coordinates.",
+                "locality": {"argument": "global", "effect": "global"},
+                "syntaxes": [
+                    {
+                        "syntax": "object setPos position",
+                        "returns": {"type": "Nothing"},
+                    }
+                ],
+                "aliases": [],
+            },
+            {
+                "name": "buttonSetAction",
+                "title": "buttonSetAction",
+                "type": "command",
+                "url": "https://community.bistudio.com/wiki/buttonSetAction",
+                "revid": 1002,
+                "updated": updated_ts,
+                "status": "deprecated",
+                "replaced_by": ["ctrlAddEventHandler"],
+                "groups": ["GUI Control"],
+                "games": {"arma3": "0.50"},
+                "since": "0.50",
+                "arma3_since": "0.50",
+                "description": "Deprecated button action command.",
+                "locality": {"argument": "local", "effect": "local"},
+                "syntaxes": [{"syntax": "buttonSetAction [idc, action]"}],
+                "aliases": [],
+            },
+        ],
+    }
+
+    functions_data = {
+        "updated": updated_ts,
+        "items": [
+            {
+                "name": "BIS_fnc_spawnGroup",
+                "title": "BIS_fnc_spawnGroup",
+                "type": "function",
+                "url": "https://community.bistudio.com/wiki/BIS_fnc_spawnGroup",
+                "revid": 2001,
+                "updated": updated_ts,
+                "status": "ok",
+                "groups": ["Spawning"],
+                "games": {"arma3": "1.00"},
+                "since": "1.00",
+                "arma3_since": "1.00",
+                "description": "Handles the spawning of a complete group.",
+                "syntaxes": [{"syntax": "[pos, side, units] call BIS_fnc_spawnGroup"}],
+                "aliases": [],
+            }
+        ],
+    }
+
+    topics_data = {
+        "updated": updated_ts,
+        "items": [
+            {
+                "title": "Multiplayer Scripting",
+                "name": "Multiplayer Scripting",
+                "type": "topic",
+                "url": "https://community.bistudio.com/wiki/Multiplayer_Scripting",
+                "revid": 3001,
+                "updated": updated_ts,
+                "aliases": ["MP Scripting"],
+                "markdown": "Multiplayer locality and synchronization guide.",
+            }
+        ],
+    }
+
+    syntax_data = {
+        "updated": updated_ts,
+        "commands": {
+            "setpos": {"name": "setPos", "status": "ok", "forms": ["binary"]},
+            "buttonsetaction": {
+                "name": "buttonSetAction",
+                "status": "deprecated",
+                "replaced_by": ["ctrlAddEventHandler"],
+                "forms": ["unary"],
+            },
+        },
+        "functions": {
+            "bis_fnc_spawngroup": {"name": "BIS_fnc_spawnGroup", "status": "ok", "forms": ["function"]},
+        },
+    }
+
+    index_data = {
+        "updated": updated_ts,
+        "items": [
+            {
+                "name": "setPos",
+                "type": "command",
+                "summary": "Sets the object position in AGL coordinates.",
+                "arma3_since": "0.50",
+                "locality": {"argument": "global", "effect": "global"},
+                "status": "ok",
+            },
+            {
+                "name": "buttonSetAction",
+                "type": "command",
+                "summary": "Deprecated button action command.",
+                "arma3_since": "0.50",
+                "status": "deprecated",
+            },
+            {
+                "name": "BIS_fnc_spawnGroup",
+                "type": "function",
+                "summary": "Handles the spawning of a complete group.",
+                "arma3_since": "1.00",
+                "status": "ok",
+            },
+        ],
+    }
+
+    (data_dir / "commands.json").write_text(json.dumps(commands_data), encoding="utf-8")
+    (data_dir / "functions.json").write_text(json.dumps(functions_data), encoding="utf-8")
+    (data_dir / "topics.json").write_text(json.dumps(topics_data), encoding="utf-8")
+    (data_dir / "syntax.json").write_text(json.dumps(syntax_data), encoding="utf-8")
+    (data_dir / "index.json").write_text(json.dumps(index_data), encoding="utf-8")
+
+
+def test_16_sqlite_builder_and_fts5_queries(tmp_path: Path):
+    """16. Base SQLite temporal compilada por wiki_db_builder soporta resolución, FTS5, SHA y formateo sintético."""
+    data_dir = tmp_path / "a3ref_data"
+    db_path = tmp_path / "arma3_wiki.db"
+    _create_mini_a3ref_dataset(data_dir)
+
+    try:
+        build_meta = wiki_db_builder.build_db(data_dir, db_path, enable_fts=True)
+        assert db_path.is_file()
+        assert build_meta["fts_enabled"] is True
+        assert build_meta["counts"] == {
+            "commands": 2,
+            "functions": 1,
+            "topics": 1,
+            "symbols": 3,
+            "index_items": 3,
+        }
+
+        ok, errs = wiki_db_builder.verify_db_parity(db_path, data_dir)
+        assert ok, f"Paridad fallida: {errs}"
+
+        level, label, resolved = get_db_resolution_level(db_path=db_path)
+        assert (level, label, resolved) == (0, "EXPLICIT_DB_PATH", db_path)
+
+        sym_cmd = lookup_syntax_symbol("setpos", db_path=db_path)
+        assert sym_cmd is not None
+        assert sym_cmd["canonical_name"] == "setPos"
+        assert sym_cmd["version"] == "0.50"
+        assert sym_cmd["type"] == "command"
+        assert sym_cmd["url"] == "https://community.bistudio.com/wiki/setPos"
+
+        sym_dep = lookup_syntax_symbol("buttonSetAction", db_path=db_path)
+        assert sym_dep is not None
+        assert sym_dep["status"] == "deprecated"
+        assert sym_dep["replaced_by"] == ["ctrlAddEventHandler"]
+
+        sym_fn = lookup_syntax_symbol("bis_fnc_spawngroup", db_path=db_path)
+        assert sym_fn is not None
+        assert sym_fn["canonical_name"] == "BIS_fnc_spawnGroup"
+        assert sym_fn["type"] == "function"
+
+        cmd_info = get_command("setPos", db_path=db_path)
+        assert cmd_info is not None
+        synthetic = format_synthetic(cmd_info)
+        assert "Comando: setPos (command)" in synthetic
+        assert "Localidad: Arg: AG | Efe: EG" in synthetic
+        assert len(synthetic.split()) < 200
+
+        fn_info = get_function("BIS_fnc_spawnGroup", db_path=db_path)
+        assert fn_info is not None
+        assert fn_info["canonical_name"] == "BIS_fnc_spawnGroup"
+
+        topic_info = get_topic("Multiplayer Scripting", db_path=db_path)
+        assert topic_info is not None
+        assert "locality" in topic_info["markdown"].lower()
+
+        hits = search_wiki("AGL coordinates", db_path=db_path)
+        assert any(h["name"] == "setPos" for h in hits)
+
+        assert get_dataset_sha(db_path=db_path) == build_meta["dataset_sha"]
+        assert get_dataset_updated_timestamp(db_path=db_path) == "2026-11-25T00:00:00Z"
+    finally:
+        clear_caches()
+
+
+def test_17_degraded_mode_sin_replica_fallback_wiki_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    """17. Sin réplica local ni DB SQLite activa modo degradado explícito SIN_REPLICA con fallback a wiki-cache.md."""
+    clear_caches()
+    monkeypatch.delenv("SQF_WIKI_DB_PATH", raising=False)
+    monkeypatch.delenv("SQF_WIKI_DATA_PATH", raising=False)
+    monkeypatch.delenv("A3REF_WIKI_PATH", raising=False)
+    monkeypatch.setenv("CLAUDE_A3REF_CACHE", str(tmp_path / "missing_claude.db"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "empty_home"))
+    monkeypatch.setattr(sqf_wiki_reader, "_SCRIPT_DIR", tmp_path / "empty_scripts")
+    monkeypatch.setattr(sqf_wiki_reader, "_PLUGIN_ROOT", tmp_path / "empty_plugin")
+    monkeypatch.setattr(sqf_wiki_reader, "_discover_default_wiki_path", lambda: tmp_path / "missing_a3ref_data")
+
+    try:
+        level, label, resolved = get_db_resolution_level()
+        assert (level, label, resolved) == (4, "SIN_REPLICA", None)
+        assert is_degraded_mode() is True
+        assert "SIN_REPLICA" in get_data_git_sha()
+
+        # Fallback controlado hacia references/wiki-cache.md para comandos clave
+        sym = lookup_syntax_symbol("remoteExec")
+        assert sym is not None
+        assert sym["canonical_name"] == "remoteExec"
+        assert sym["mode"] == "SIN_REPLICA"
+        assert sym["url"] == "https://community.bistudio.com/wiki/remoteExec"
+
+        cmd = get_command("remoteExec")
+        assert cmd is not None
+        assert cmd["mode"] == "SIN_REPLICA"
+        synthetic = format_synthetic(cmd)
+        assert "[SIN_REPLICA]" in synthetic
+        assert "Arg: AG | Efe: EG" in synthetic
+
+        # Símbolo ausente en wiki-cache.md no falla silenciosamente: CLI reporta SIN_REPLICA
+        assert lookup_syntax_symbol("comandoInventado123") is None
+        with pytest.raises(SystemExit) as exc_info:
+            sqf_wiki_reader.main(["--command", "comandoInventado123"])
+        assert exc_info.value.code == 1
+        captured = capsys.readouterr()
+        assert "SIN_REPLICA" in captured.err
+        assert "wiki-cache.md" in captured.err
+
+        # CLI con comando presente en wiki-cache.md devuelve salida sintética con [SIN_REPLICA]
+        with pytest.raises(SystemExit) as exc_ok:
+            sqf_wiki_reader.main(["--command", "remoteExec"])
+        assert exc_ok.value.code == 0
+        captured_ok = capsys.readouterr()
+        assert "[SIN_REPLICA]" in captured_ok.out
+    finally:
+        clear_caches()

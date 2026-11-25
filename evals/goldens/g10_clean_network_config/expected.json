@@ -1,0 +1,12 @@
+{
+  "golden_id": "g10_clean_network_config",
+  "descripcion": "Control limpio Estándar: remoteExec autorizado en CfgRemoteExec (mode = 1) con params y private válidos",
+  "categoria_principal": 0,
+  "determinista": true,
+  "modo_esperado": "Estándar",
+  "bloqueantes_esperados": 0,
+  "sugerencias_esperadas": 0,
+  "archivo_principal": "code.sqf",
+  "archivos_config": ["description.ext"],
+  "hallazgos": []
+}
