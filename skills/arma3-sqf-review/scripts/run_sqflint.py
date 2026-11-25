@@ -19,11 +19,15 @@ import sys
 
 try:
     import sqf.analyzer as sqf_analyzer
-    from sqf.exceptions import SQFParserError
+    from sqf.exceptions import SQFParserError, SQFWarning
     from sqf.parser import parse as sqf_parse
     HAS_SQF_ENGINE = True
 except ImportError:
     HAS_SQF_ENGINE = False
+    sqf_analyzer = None
+    SQFParserError = None
+    SQFWarning = None
+    sqf_parse = None
 
 
 def locate_sqflint():
@@ -131,13 +135,14 @@ def _lint_single_file(f: str, sqflint_cmd: list[str]) -> tuple[str, list[str], l
                 for e in sqf_analyzer.analyze(res).exceptions:
                     pos_line = e.position[0]
                     pos_col = e.position[1] - 1
-                    lines.append(f"[{pos_line},{pos_col}]:{e.message}")
-                    if isinstance(e, SQFParserError):
+                    level = "warning" if (SQFWarning and isinstance(e, SQFWarning)) else "error"
+                    lines.append(f"[{pos_line},{pos_col}]:{level}:{e.message}")
+                    if SQFParserError and isinstance(e, SQFParserError):
                         has_parser_error = True
             except SQFParserError as e:
                 pos_line = e.position[0]
                 pos_col = e.position[1] - 1
-                lines.append(f"[{pos_line},{pos_col}]:{e.message}")
+                lines.append(f"[{pos_line},{pos_col}]:error:{e.message}")
                 has_parser_error = True
             output = "\n".join(lines).strip()
             rc = 1 if has_parser_error else 0

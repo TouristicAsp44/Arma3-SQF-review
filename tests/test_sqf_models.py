@@ -320,3 +320,167 @@ def test_summary_incorporates_item_9_unverified_on_missing_linter():
     assert "RESUMEN: bloqueantes=1; sugerencias=0; no_verificado=1" in report_b
     assert "no_verificado=0" not in report_b
 
+
+def test_evaluate_token_scope_string_literal_declarations():
+    """Demuestra que params/private con literales de cadena devuelven ScopeStatus.LOCAL (A3)."""
+    assert evaluate_token_scope("_myVar", 'params ["_myVar"]; hint str _myVar;') == ScopeStatus.LOCAL
+    assert evaluate_token_scope("_myVar", 'private "_myVar"; _myVar = 1;') == ScopeStatus.LOCAL
+    assert evaluate_token_scope("_myVar", "private '_myVar'; _myVar = 1;") == ScopeStatus.LOCAL
+    assert evaluate_token_scope("_myVar", 'private ["_other", "_myVar"]; hint str _myVar;') == ScopeStatus.LOCAL
+    assert evaluate_token_scope(
+        "_myVar",
+        'params [["_a", 0, [0]], ["_myVar", "playSoundUI"]]; hint str _myVar;',
+    ) == ScopeStatus.LOCAL
+
+    # Comentarios y valores por defecto en params no deben declarar el token como local
+    assert evaluate_token_scope("_myVar", '// params ["_myVar"];\nhint str _myVar;') == ScopeStatus.NOT_LOCAL
+    assert evaluate_token_scope(
+        "playSoundUI",
+        'params [["_a", "playSoundUI"]]; playSoundUI ["click", 1];',
+    ) == ScopeStatus.NOT_LOCAL
+
+
+def test_parse_sqflint_output_directory_file_sources_no_scope_false_positive(tmp_path: Path):
+    """Demuestra que parse_sqflint_output resuelve file_sources por ruta normalizada sin falsos BLOQUEANTE (Scope)."""
+    from sqf_models import parse_sqflint_output
+
+    f_sound = tmp_path / "fn_sound.sqf"
+    f_map = tmp_path / "fn_map.sqf"
+    code_sound = 'playSoundUI ["click", 1];\n'
+    code_map = 'private _m = createHashMap;\n'
+    f_sound.write_text(code_sound, encoding="utf-8")
+    f_map.write_text(code_map, encoding="utf-8")
+
+    stdout = (
+        f'{f_sound}:1: error: can\'t interpret statement (missing ;?): <Variable(playSoundUI)> <Array>\n'
+        f'{f_map}:1: error: can\'t interpret statement (missing ;?): <Variable(createHashMap)>\n'
+    )
+    findings = parse_sqflint_output(
+        rc=1,
+        stdout=stdout,
+        source_code="",
+        file_sources={str(f_sound): code_sound, str(f_map): code_map},
+    )
+
+    assert len(findings) == 2
+    for finding in findings:
+        assert finding.severity != "BLOQUEANTE"
+        assert finding.discipline == "Biki"
+
+
+def test_lint_directory_modern_commands_no_bloqueante_scope(tmp_path: Path, capsys):
+    """Demuestra que --lint sobre directorio con playSoundUI y createHashMap no genera BLOQUEANTE (Scope)."""
+    from sqf_orchestrator import run_lint
+
+    f_sound = tmp_path / "fn_sound.sqf"
+    f_map = tmp_path / "fn_map.sqf"
+    f_sound.write_text('playSoundUI ["click", 1];\n', encoding="utf-8")
+    f_map.write_text('private _m = createHashMap;\n', encoding="utf-8")
+
+    rc = run_lint(target=str(tmp_path))
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert "(Scope)" not in captured.out
+    assert "[BLOQUEANTE]" not in captured.out
+    assert "bloqueantes=0" in captured.out
+
+
+def test_escalates_on_lifecycle_filename_with_trivial_content(tmp_path: Path):
+    """Demuestra que initServer.sqf (y otros scripts de ciclo de vida) escalan a Estándar por nombre de archivo."""
+    from sqf_models import determine_escalation_reason
+
+    trivial_code = "private _x = 1;\n"
+    for fname in ("initServer.sqf", "initPlayerLocal.sqf", "init.sqf"):
+        f = tmp_path / fname
+        f.write_text(trivial_code, encoding="utf-8")
+
+        assert check_escalation_needed_for_files({str(f): trivial_code}, current_mode="Micro") == "Estándar"
+        assert check_escalation_needed_for_files([f], current_mode="Micro") == "Estándar"
+        reason = determine_escalation_reason({str(f): trivial_code}, "Estándar")
+        assert "ciclo de vida" in reason.lower()
+
+
+def test_escalates_on_setvariable_targets_and_modern_mp_commands():
+    """Demuestra escalado a Estándar para setVariable con targets numéricos/array y comandos MP/HC modernos."""
+    mp_snippets = [
+        'player setVariable ["TAG_x", 1, 2];',
+        'player setVariable ["TAG_x", 1, -2];',
+        'player setVariable ["TAG_x", 1, [2, 3]];',
+        'player setVariable ["TAG_x", [1, 2], 2];',
+        '_grp setGroupOwner 2;',
+        'if (isRemoteExecuted) then { private _a = 1; };',
+        'if (isRemoteExecutedJIP) then { private _a = 1; };',
+        'if (didJIP) then { private _a = 1; };',
+        'private _cid = clientOwner;',
+    ]
+    for code in mp_snippets:
+        assert check_escalation_needed(code, current_mode="Micro") == "Estándar", f"No escaló: {code}"
+
+    # Control negativo: setVariable puramente local no debe escalar
+    assert check_escalation_needed('player setVariable ["TAG_x", 1];', current_mode="Micro") == "Micro"
+    assert check_escalation_needed('player setVariable ["TAG_x", 1, false];', current_mode="Micro") == "Micro"
+
+
+def test_mode_query_robust_encodings_utf8_bom_and_windows_1252(tmp_path: Path, capsys):
+    """Demuestra que mode_query lee UTF-8 con BOM y Windows-1252 usando read_sqf_file_robust."""
+    from sqf_orchestrator import mode_query
+
+    # UTF-8 con BOM limpio -> Micro
+    bom_dir = tmp_path / "bom_clean"
+    bom_dir.mkdir()
+    bom_file = bom_dir / "fn_calc.sqf"
+    bom_file.write_bytes(b"\xef\xbb\xbf" + 'private _res = 1 + 2;\n_res\n'.encode("utf-8"))
+    rc = mode_query(root=str(bom_dir))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "MODO: Micro" in out
+
+    # Windows-1252 con señal MP -> Estándar
+    cp1252_dir = tmp_path / "cp1252_mp"
+    cp1252_dir.mkdir()
+    cp1252_file = cp1252_dir / "fn_owner.sqf"
+    cp1252_file.write_bytes(
+        "// Configuración de misión con acentos: áéíóú ñ\n_grp setGroupOwner 2;\n".encode("windows-1252")
+    )
+    rc = mode_query(root=str(cp1252_dir))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "MODO: Estándar" in out
+
+
+def test_mode_query_detects_description_ext_and_config_cpp(tmp_path: Path, capsys):
+    """Demuestra que mode_query detecta description.ext y config.cpp en directorio o como objetivo directo."""
+    from sqf_orchestrator import mode_query
+
+    # Caso 1: 1 archivo .sqf limpio + description.ext en el directorio -> Estándar
+    mission_dir = tmp_path / "mission_with_desc"
+    mission_dir.mkdir()
+    (mission_dir / "fn_helper.sqf").write_text("private _x = 1;\n", encoding="utf-8")
+    (mission_dir / "description.ext").write_text('author = "Test";\n', encoding="utf-8")
+
+    rc = mode_query(root=str(mission_dir))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "MODO: Estándar" in out
+    assert "RESUMEN: modo=Estándar; escalado=si" in out
+
+    # Caso 2: 1 archivo .sqf limpio + config.cpp en el directorio -> Estándar
+    addon_dir = tmp_path / "addon_with_cfg"
+    addon_dir.mkdir()
+    (addon_dir / "fn_helper.sqf").write_text("private _x = 1;\n", encoding="utf-8")
+    (addon_dir / "config.cpp").write_text("class CfgPatches {};\n", encoding="utf-8")
+
+    rc = mode_query(root=str(addon_dir))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "MODO: Estándar" in out
+    assert "RESUMEN: modo=Estándar; escalado=si" in out
+
+    # Caso 3: Objetivo directo description.ext -> Estándar
+    rc = mode_query(root=str(mission_dir / "description.ext"))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "MODO: Estándar" in out
+
+

@@ -93,3 +93,47 @@ def test_t09_abort_writes_failed_state(tmp_path: Path):
     state_data = json.loads(failed_state_file.read_text(encoding="utf-8"))
     assert state_data.get("status") == "FALLIDO"
     assert state_data.get("iteration") == 3
+
+
+def test_missing_linter_returns_no_verificado(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    """Un linter ausente debe emitir ESTADO: NO VERIFICADO, estado NO_VERIFICADO y rc=10 (nunca EXITOSO/0)."""
+    missing_linter = tmp_path / "nonexistent_linter.py"
+
+    rc = run_orchestrator(
+        work_dir=str(tmp_path),
+        linter_executable=str(missing_linter),
+        agent_func=lambda _prompt: "private _ok = true;\n",
+        dry_run=False,
+    )
+
+    captured = capsys.readouterr().out
+    assert rc == 10
+    assert "ESTADO: NO VERIFICADO" in captured
+    state_file = tmp_path / "orchestrator_state.json"
+    assert state_file.exists()
+    state_data = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state_data.get("status") == "NO_VERIFICADO"
+    assert any(f.get("severity") == "NO_VERIFICADO" for f in state_data.get("findings", []))
+
+
+def test_linter_timeout_returns_no_verificado(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    """Un timeout del linter debe emitir ESTADO: NO VERIFICADO, estado NO_VERIFICADO y rc=10 (nunca EXITOSO/0)."""
+    slow_linter = tmp_path / "slow_linter.py"
+    slow_linter.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
+
+    rc = run_orchestrator(
+        work_dir=str(tmp_path),
+        linter_executable=str(slow_linter),
+        agent_func=lambda _prompt: "private _ok = true;\n",
+        dry_run=False,
+        timeout=1,
+    )
+
+    captured = capsys.readouterr().out
+    assert rc == 10
+    assert "ESTADO: NO VERIFICADO" in captured
+    state_file = tmp_path / "orchestrator_state.json"
+    assert state_file.exists()
+    state_data = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state_data.get("status") == "NO_VERIFICADO"
+    assert any(f.get("severity") == "NO_VERIFICADO" for f in state_data.get("findings", []))

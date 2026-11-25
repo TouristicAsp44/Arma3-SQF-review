@@ -13,6 +13,16 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
+from pathlib import Path
+
+# Compatibilidad estricta con entornos de solo lectura y prevención de .pyc
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+sys.dont_write_bytecode = True
+
+# Resolución CWD-independiente mediante Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
 from sqf_models import (
     SQFFinding,
@@ -31,13 +41,10 @@ from sqf_wiki_reader import (
     update_wiki,
 )
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # Ruta relativa al propio script. Una ruta absoluta a una maquina concreta hacia que
 # el plugin no arranque en ningun otro equipo, y hacia que el linter se reporte
 # como "no disponible" aunque este perfectamente instalado.
-DEFAULT_LINTER = os.path.normpath(
-    os.path.join(SCRIPT_DIR, "..", "references", "run_sqflint.py")
-)
+DEFAULT_LINTER = str(SCRIPT_DIR / "run_sqflint.py")
 
 
 def default_mock_agent(prompt: str) -> str:
@@ -270,6 +277,9 @@ def _run_linter_on_code(
         with open(temp_sqf_path, "w", encoding="utf-8") as tf:
             tf.write(code)
 
+        if not os.path.exists(resolved_linter):
+            return 3, f"SQFLINT_NO_DISPONIBLE: ejecutable del linter no encontrado en {resolved_linter}"
+
         env = os.environ.copy()
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         cmd = [sys.executable, "-B", resolved_linter, temp_sqf_path]
@@ -288,6 +298,8 @@ def _run_linter_on_code(
             return proc.returncode, proc.stdout
         except subprocess.TimeoutExpired:
             return 3, "TIMEOUT EXPIRED: El linter superó el tiempo límite."
+        except (subprocess.SubprocessError, OSError) as e:
+            return 3, f"SQFLINT_NO_DISPONIBLE: error al invocar linter ({e})"
     finally:
         if os.path.exists(temp_sqf_path):
             try:
@@ -308,6 +320,7 @@ def _process_iteration_results(
     mode: str,
 ) -> int:
     bloqueantes = [f for f in findings_objs if f.severity == "BLOQUEANTE"]
+    has_no_verificado = any(f.severity == "NO_VERIFICADO" for f in findings_objs)
     print(f"Iteración {iteration}: {len(findings_objs)} hallazgos ({len(bloqueantes)} bloqueantes).")
 
     notes_content = _build_notes_content(findings_objs, iteration)
@@ -316,7 +329,17 @@ def _process_iteration_results(
     print(f"Notas de revisión actualizadas en {resolved_notes_file}.")
 
     if not bloqueantes and not dry_run:
+        if has_no_verificado:
+            print("Iteración sin bloqueantes pero con verificaciones pendientes (NO_VERIFICADO).")
+            print("ESTADO: NO VERIFICADO")
+            state["status"] = "NO_VERIFICADO"
+            state["findings"] = [f.model_dump() for f in findings_objs]
+            with open(resolved_state_file, "w", encoding="utf-8") as sf:
+                json.dump(state, sf, indent=2)
+            return 10
+
         print("Iteración sin bloqueantes. Validación exitosa.")
+        print("ESTADO: PASA")
         state["status"] = "EXITOSO"
         state["findings"] = [f.model_dump() for f in findings_objs]
         with open(resolved_state_file, "w", encoding="utf-8") as sf:
@@ -509,6 +532,11 @@ def read_input_code(input_path: str | None) -> str | None:
         return f.read()
 
 
+def _is_mode_query_target(filename: str) -> bool:
+    low = filename.lower()
+    return low.endswith(".sqf") or low in {"description.ext", "config.cpp"}
+
+
 def mode_query(root: str | None = None) -> int:
     resolved_root = os.path.abspath(root) if root else os.getcwd()
     if not os.path.exists(resolved_root):
@@ -519,19 +547,15 @@ def mode_query(root: str | None = None) -> int:
     if os.path.isdir(resolved_root):
         for r_dir, _, f_names in os.walk(resolved_root):
             for f_name in sorted(f_names):
-                if f_name.lower().endswith(".sqf"):
+                if _is_mode_query_target(f_name):
                     full_p = os.path.join(r_dir, f_name)
-                    try:
-                        with open(full_p, "r", encoding="utf-8", errors="replace") as sqf_f:
-                            sqf_files[full_p] = sqf_f.read()
-                    except OSError:
-                        pass
-    elif resolved_root.lower().endswith(".sqf"):
-        try:
-            with open(resolved_root, "r", encoding="utf-8", errors="replace") as sqf_f:
-                sqf_files[resolved_root] = sqf_f.read()
-        except OSError:
-            pass
+                    content, err = read_sqf_file_robust(full_p)
+                    if err is None:
+                        sqf_files[full_p] = content
+    elif os.path.isfile(resolved_root) and _is_mode_query_target(os.path.basename(resolved_root)):
+        content, err = read_sqf_file_robust(resolved_root)
+        if err is None:
+            sqf_files[resolved_root] = content
 
     try:
         mode = check_escalation_needed_for_files(sqf_files, "Micro")
@@ -657,7 +681,12 @@ def run_lint(
         rc = 3
         stdout = f"SQFLINT_NO_DISPONIBLE: error al invocar linter ({e})"
 
-    findings = parse_sqflint_output(rc, stdout, source_code=source_code)
+    findings = parse_sqflint_output(
+        rc,
+        stdout,
+        source_code=source_code,
+        file_sources=file_sources or None,
+    )
     if encoding_findings:
         findings.extend(encoding_findings)
 

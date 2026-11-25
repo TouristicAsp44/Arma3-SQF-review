@@ -5,6 +5,7 @@
 # pruebas, asegura la inclusión de su directorio contenedor en 'sys.path' para
 # permitir la resolución directa de su módulo hermano 'sqf_wiki_reader.py'.
 # ==============================================================================
+import os
 import re
 import sys
 from dataclasses import asdict, dataclass
@@ -49,17 +50,94 @@ SCOPE_WARNING_RE = re.compile(
 )
 
 
+_COMMENT_OR_STRING_RE = re.compile(
+    r'/\*[\s\S]*?\*/|//.*|"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\''
+)
+_SQF_DECL_TOKEN_RE = re.compile(
+    r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'|[a-zA-Z_][a-zA-Z0-9_]*|[\[\],;]'
+)
+
+
+def strip_comments(code: str) -> str:
+    """Elimina comentarios de línea y bloque preservando el contenido de cadenas."""
+    def replacer(match: re.Match[str]) -> str:
+        s = match.group(0)
+        if s.startswith("/"):
+            return " " * len(s)
+        return s
+
+    return _COMMENT_OR_STRING_RE.sub(replacer, code)
+
+
 def strip_comments_and_strings(code: str) -> str:
     """Elimina comentarios de línea y bloque, y sustituye contenido de cadenas por espacios."""
-    def replacer(match):
+    def replacer(match: re.Match[str]) -> str:
         s = match.group(0)
         if s.startswith(('/', '/*')):
             return " " * len(s)
         # Cadena entre comillas: preservar las comillas delimitadoras pero vaciar el contenido interior
         return s[0] + (" " * (len(s) - 2)) + s[-1] if len(s) >= 2 else s
 
-    pattern = r'/\*[\s\S]*?\*/|//.*|"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\''
-    return re.sub(pattern, replacer, code)
+    return _COMMENT_OR_STRING_RE.sub(replacer, code)
+
+
+def _extract_declared_string_vars(code_no_comments: str) -> set[str]:
+    """Extrae nombres de variables declaradas con literales en `private` y `params`."""
+    declared: set[str] = set()
+    tokens = _SQF_DECL_TOKEN_RE.findall(code_no_comments)
+    n = len(tokens)
+    i = 0
+    while i < n:
+        low = tokens[i].lower()
+        if low == "private" and i + 1 < n:
+            nxt = tokens[i + 1]
+            if len(nxt) >= 2 and nxt[0] in ('"', "'"):
+                declared.add(nxt[1:-1].lower())
+                i += 2
+                continue
+            if nxt == "[":
+                depth = 0
+                j = i + 1
+                while j < n:
+                    t = tokens[j]
+                    if t == "[":
+                        depth += 1
+                    elif t == "]":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    elif depth == 1 and len(t) >= 2 and t[0] in ('"', "'"):
+                        declared.add(t[1:-1].lower())
+                    j += 1
+                i = j + 1
+                continue
+        elif low == "params" and i + 1 < n and tokens[i + 1] == "[":
+            depth = 0
+            first_in_sub = False
+            j = i + 1
+            while j < n:
+                t = tokens[j]
+                if t == "[":
+                    depth += 1
+                    if depth == 2:
+                        first_in_sub = True
+                elif t == "]":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif t == "," and depth == 2:
+                    first_in_sub = False
+                elif len(t) >= 2 and t[0] in ('"', "'"):
+                    if depth == 1:
+                        declared.add(t[1:-1].lower())
+                    elif depth == 2 and first_in_sub:
+                        declared.add(t[1:-1].lower())
+                        first_in_sub = False
+                j += 1
+            i = j + 1
+            continue
+        i += 1
+    return declared
 
 
 def evaluate_token_scope(token: str, source_code: str) -> ScopeStatus:
@@ -67,21 +145,24 @@ def evaluate_token_scope(token: str, source_code: str) -> ScopeStatus:
     if not source_code.strip():
         return ScopeStatus.INDETERMINATE
 
+    # Extraer declaraciones `params`/`private` con literales de cadena ANTES de vaciar strings
+    code_no_comments = strip_comments(source_code)
+    declared_string_vars = _extract_declared_string_vars(code_no_comments)
+    has_string_decl = token.lower() in declared_string_vars
+
     clean_code = strip_comments_and_strings(source_code)
     assign_pattern = rf"\b(?:private\s+)?{re.escape(token)}\s*=(?!=)"
-    private_pattern = rf"\bprivate\s+([\"']{re.escape(token)}[\"']|{re.escape(token)}\b)"
-    params_pattern = rf"\bparams\s*\[[^\]]*[\"']{re.escape(token)}[\"']"
+    private_ident_pattern = rf"\bprivate\s+{re.escape(token)}\b"
 
     has_assign = bool(re.search(assign_pattern, clean_code))
-    has_private = bool(re.search(private_pattern, clean_code))
-    has_params = bool(re.search(params_pattern, clean_code))
-    is_local_declared = has_assign or has_private or has_params
+    has_private_ident = bool(re.search(private_ident_pattern, clean_code))
+    is_local_declared = has_string_decl or has_assign or has_private_ident
 
     if not is_local_declared:
         return ScopeStatus.NOT_LOCAL
 
     # Posición de comando: precedida de inicio de línea, ;, { o }, y no seguida de =
-    command_pos_pattern = rf"(?:^|[;{{}}])\s*\b{re.escape(token)}\b\s*(?!=)"
+    command_pos_pattern = rf"(?:^|[;{{}}])\s*\b{re.escape(token)}\b(?!\s*=(?!=))"
     has_command_pos = bool(re.search(command_pos_pattern, clean_code, re.MULTILINE))
 
     if has_command_pos:
@@ -89,7 +170,12 @@ def evaluate_token_scope(token: str, source_code: str) -> ScopeStatus:
     return ScopeStatus.LOCAL
 
 
-def parse_sqflint_output(rc: int, stdout: str, source_code: str = "") -> list[SQFFinding]:
+def parse_sqflint_output(
+    rc: int,
+    stdout: str,
+    source_code: str = "",
+    file_sources: dict[str, str] | None = None,
+) -> list[SQFFinding]:
     if rc == 2:
         raise ValueError(f"Error de uso de sqflint (rc=2): {stdout.strip()}")
 
@@ -113,6 +199,32 @@ def parse_sqflint_output(rc: int, stdout: str, source_code: str = "") -> list[SQ
             discipline="Sistema"
         )]
 
+    normalized_sources: dict[str, str] = {}
+    abs_sources: dict[str, str] = {}
+    basename_sources: dict[str, list[str]] = {}
+    if file_sources:
+        for fpath, fcode in file_sources.items():
+            norm_k = os.path.normcase(os.path.normpath(fpath))
+            normalized_sources[norm_k] = fcode
+            abs_k = os.path.normcase(os.path.normpath(os.path.abspath(fpath)))
+            abs_sources[abs_k] = fcode
+            base_k = os.path.normcase(os.path.basename(fpath))
+            basename_sources.setdefault(base_k, []).append(fcode)
+
+    def _resolve_source(fpath: str) -> str:
+        if file_sources:
+            norm_p = os.path.normcase(os.path.normpath(fpath))
+            if norm_p in normalized_sources:
+                return normalized_sources[norm_p]
+            abs_p = os.path.normcase(os.path.normpath(os.path.abspath(fpath)))
+            if abs_p in abs_sources:
+                return abs_sources[abs_p]
+            base_p = os.path.normcase(os.path.basename(fpath))
+            matches = basename_sources.get(base_p, [])
+            if len(matches) == 1:
+                return matches[0]
+        return source_code
+
     findings: list[SQFFinding] = []
     seen: set[tuple[str, int, str]] = set()
     pattern = re.compile(r'^(.*?):(\d+):\s*(error|warning):\s*(.*)$', re.IGNORECASE)
@@ -135,7 +247,8 @@ def parse_sqflint_output(rc: int, stdout: str, source_code: str = "") -> list[SQ
                 severity: Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO"] = "BLOQUEANTE"
                 discipline = "Scope"
             elif cmd_name:
-                scope_status = evaluate_token_scope(cmd_name, source_code)
+                effective_source = _resolve_source(file_path)
+                scope_status = evaluate_token_scope(cmd_name, effective_source)
                 if scope_status == ScopeStatus.LOCAL or scope_status == ScopeStatus.MIXED or scope_status == ScopeStatus.INDETERMINATE:
                     severity = "BLOQUEANTE"
                     discipline = "Scope"
@@ -203,13 +316,15 @@ def parse_sqflint_output(rc: int, stdout: str, source_code: str = "") -> list[SQ
     return findings
 
 
-# Estos dos patrones deben ser IDENTICOS a los de SKILL.md lineas 70 y 72.
-# Si divergen, el codigo deja de detectar lo que la skill prohibe en modo Micro.
+# Fuente de verdad de señales de escalado Micro -> Estándar (red/MP, rendimiento y ciclo de vida).
+# SKILL.md incluye únicamente una prelectura informativa en la sección "Triage de Modo".
 NETWORK_SIGNALS_RE = re.compile(
     r"\b(remoteExec|remoteExecCall|publicVariable|publicVariableServer|publicVariableClient"
-    r"|addPublicVariableEventHandler|remoteExecutedOwner|setOwner|BIS_fnc_MP|isDedicated"
-    r"|isServer|hasInterface|HeadlessClient)\b"
-    r"|setVariable\s*\[.*true",
+    r"|addPublicVariableEventHandler|remoteExecutedOwner|setOwner|setGroupOwner"
+    r"|isRemoteExecuted|isRemoteExecutedJIP|didJIP|clientOwner"
+    r"|BIS_fnc_MP|isDedicated|isServer|hasInterface|HeadlessClient)\b"
+    r"|\bsetVariable\s*\[[^\];]*\btrue\b"
+    r"|\bsetVariable\s*\[\s*[^,\];]+,\s*(?:[^,\[\];]|\[[^\]]*\])+,\s*(?:true\b|-?\d+|\[)",
     re.IGNORECASE,
 )
 
@@ -257,12 +372,16 @@ def check_escalation_needed_for_files(files: dict[str, str] | list[Any], current
     if len(files) > 1:
         return "Estándar"
     if isinstance(files, dict):
-        for raw in files.values():
+        for fpath, raw in files.items():
+            if LIFECYCLE_SIGNALS_RE.search(Path(fpath).name):
+                return "Estándar"
             if check_escalation_needed(raw, current_mode) != "Micro":
                 return "Estándar"
     else:
         for f in files:
             p = Path(f)
+            if LIFECYCLE_SIGNALS_RE.search(p.name):
+                return "Estándar"
             raw = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else str(f)
             if check_escalation_needed(raw, current_mode) != "Micro":
                 return "Estándar"
@@ -273,24 +392,32 @@ def determine_escalation_reason(files: dict[str, str] | list[Any], mode: str) ->
     """Determina la causa exacta del escalado o de la permanencia en Micro."""
     if not files:
         return "Sin archivos .sqf detectados en la raíz analizada"
+    file_names = (
+        [Path(k).name for k in files.keys()]
+        if isinstance(files, dict)
+        else [Path(f).name for f in files]
+    )
     if len(files) > 1:
+        if any(name.lower() in {"description.ext", "config.cpp"} for name in file_names):
+            return "Scripts de ciclo de vida / configuración detectados"
         return f"Proyecto multi-archivo ({len(files)} archivos .sqf)"
-    
+
+    file_name = file_names[0] if file_names else ""
     code = ""
     if isinstance(files, dict) and files:
         code = next(iter(files.values()))
     elif isinstance(files, list) and files:
         p = Path(files[0])
         code = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else str(files[0])
-    
+
     clean = strip_comments_and_strings(code)
     if NETWORK_SIGNALS_RE.search(clean):
         return "Señales de red / MP detectadas"
     if PERFORMANCE_SIGNALS_RE.search(clean):
         return "Señales de scheduler / rendimiento detectadas"
-    if LIFECYCLE_SIGNALS_RE.search(clean):
+    if LIFECYCLE_SIGNALS_RE.search(file_name) or LIFECYCLE_SIGNALS_RE.search(clean):
         return "Scripts de ciclo de vida / configuración detectados"
-    
+
     if mode == "Micro":
         return "Archivo único autocontenido sin señales de red ni scheduler"
     return "Configuración manual o modo previo preservado"

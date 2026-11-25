@@ -45,7 +45,6 @@ dev = [
 testpaths = ["tests"]
 pythonpath = [
     "skills/arma3-sqf-review/scripts",
-    "skills/arma3-sqf-review/references",
     "."
 ]
 
@@ -64,7 +63,6 @@ mypy_path = "skills/arma3-sqf-review/scripts"
 [tool.pyright]
 extraPaths = [
     "skills/arma3-sqf-review/scripts",
-    "skills/arma3-sqf-review/references",
     "."
 ]
 
