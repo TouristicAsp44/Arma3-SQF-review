@@ -479,3 +479,30 @@ def test_17_degraded_mode_sin_replica_fallback_wiki_cache(tmp_path: Path, monkey
         assert "[SIN_REPLICA]" in captured_ok.out
     finally:
         clear_caches()
+
+
+def test_18_empty_wiki_path_isolated_honest_diagnostic(tmp_path: Path, capsys):
+    """18. Con --wiki-path vacío emite diagnóstico veraz de modo aislado sin culpar falsamente a wiki-cache.md."""
+    clear_caches()
+    empty_dir = tmp_path / "empty_wiki_dir"
+    empty_dir.mkdir()
+
+    try:
+        for flag, arg in (
+            ("--command", "remoteExec"),
+            ("--function", "BIS_fnc_spawnGroup"),
+            ("--topic", "Multiplayer Scripting"),
+            ("--search", "remoteExec"),
+            ("--lookup", "remoteExec"),
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                sqf_wiki_reader.main(["--wiki-path", str(empty_dir), flag, arg])
+            assert exc_info.value.code != 0
+            captured = capsys.readouterr()
+            assert "NO VERIFICADO" in captured.err
+            assert "--wiki-path" in captured.err
+            assert "modo aislado" in captured.err
+            assert "no se consultó wiki-cache.md" in captured.err
+            assert f"'{arg}' no está presente en wiki-cache.md" not in captured.err
+    finally:
+        clear_caches()

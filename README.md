@@ -137,12 +137,21 @@ git clone https://github.com/TouristicAsp44/Arma3-SQF-review.git ~/.gemini/confi
 ```
 
 ### Configuración de la Réplica Offline BIKI (Opcional)
-Para validar comandos y funciones offline con exactitud criptográfica, el plugin puede conectarse a un catálogo `a3ref`:
+Para validar comandos y funciones offline con exactitud criptográfica, el plugin soporta tanto los datos JSON de un catálogo `a3ref` como un índice compilado **SQLite/FTS5** de consulta rápida:
+
 ```bash
-# Definir variable de entorno opcional:
-export A3REF_WIKI_PATH="/ruta/hacia/a3ref/data"
+# Variables de entorno opcionales para localizar la réplica offline:
+export SQF_WIKI_DB_PATH="<ruta/hacia/arma3_wiki.db>"      # Índice SQLite/FTS5 (prioritario)
+export SQF_WIKI_DATA_PATH="<ruta/hacia/a3ref/data>"       # Directorio JSON de a3ref
+export A3REF_WIKI_PATH="<ruta/hacia/a3ref/data>"          # Alias compatible con sincronización
 ```
-*Si la réplica no está presente, el plugin busca rutas relativas por defecto o degrada limpiamente indicando `NO VERIFICADO` con honestidad técnica.*
+
+Para construir el índice SQLite/FTS5 a partir de los JSON de `a3ref` (sin dependencias externas, solo `stdlib`):
+```bash
+python skills/arma3-sqf-review/scripts/wiki_db_builder.py build --data <ruta/hacia/a3ref/data> --out <ruta/hacia/arma3_wiki.db>
+```
+
+*Si la réplica SQLite/JSON no está presente en ninguna ruta configurada ni descubierta automáticamente, `sqf_wiki_reader.py` entra en modo degradado explícito **`SIN_REPLICA`** con fallback controlado a [`skills/arma3-sqf-review/references/wiki-cache.md`](skills/arma3-sqf-review/references/wiki-cache.md), marcando como `NO VERIFICADO` cualquier comando fuera de la caché con honestidad técnica.*
 
 ---
 

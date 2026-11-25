@@ -9,11 +9,13 @@ include CONTRIBUTING.md
 include pyproject.toml
 include requirements.txt
 include requirements-dev.txt
+include assets/logo.png
 
 recursive-include skills *.md *.py *.txt *.yaml *.sh *.json
 recursive-include agents *.md
 recursive-include rules *.md
 recursive-include tests *.py *.json
+recursive-include evals *.sqf *.ext *.json *.md
 
 # Exclusiones de empaquetado (deben ir DESPUÉS de las inclusiones para tener efecto en setuptools)
 prune .pytest_cache

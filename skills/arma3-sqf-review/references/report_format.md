@@ -1,5 +1,5 @@
 ---
-description: Especificación canónica del esquema de informe v1, contrato RESUMEN obligatorio para todos los subagentes, plantilla de entrega de 10 ítems (Paso 10) y regla de cómputo de Estado global.
+description: Especificación canónica del esquema de informe v1, contrato RESUMEN obligatorio para todos los subagentes, plantillas de entrega (Micro y 10 ítems en Paso 8) y regla de cómputo de Estado global.
 ---
 
 # Especificación del Esquema de Informe y Plantilla de Entrega
@@ -18,7 +18,7 @@ description: Especificación canónica del esquema de informe v1, contrato RESUM
 
 ## 2. Contrato `RESUMEN` Obligatorio para Todos los Subagentes
 
-Todo subagente que emita hallazgos o verificaciones (`sqf-static-analyzer`, `sqf-best-practices-reviewer`, `sqf-locality-auditor`, `sqf-performance-auditor`, `sqf-mission-config-auditor`) **DEBE** cerrar su reporte con esta línea exacta (antes de cualquier bloque de limitación textual):
+Todo subagente que emita hallazgos o verificaciones (`sqf-static-analyzer`, `sqf-best-practices-reviewer`, `sqf-locality-auditor`, `sqf-performance-auditor`, `sqf-mission-config-auditor`, `sqf-test-plan-generator`, `sqf-claim-verifier`) **DEBE** cerrar su reporte con esta línea exacta (antes de cualquier bloque de limitación textual):
 
 ```text
 RESUMEN: bloqueantes=N; sugerencias=M; no_verificado=K
@@ -37,9 +37,9 @@ REPORT_SCHEMA_VERSION: 1
 RESUMEN: bloqueantes=N; sugerencias=M; no_verificado=K
 ```
 
-- `SEVERIDAD`: `BLOQUEANTE`, `SUGERENCIA` o `NO_VERIFICADO`.
+- `SEVERIDAD`: `BLOQUEANTE`, `SUGERENCIA`, `NO_VERIFICADO` o `INFO`. La severidad `INFO` (p. ej. comando oficial válido con casing canónico en `a3ref`/BIKI) es una nota informativa no accionable y **no incrementa** `bloqueantes`, `sugerencias` ni `no_verificado` en `RESUMEN:`.
 - `archivo:linea`: ruta relativa al archivo evaluado y número de línea base 1.
-- `(disciplina)`: disciplina o subagente detector (`Sintaxis`, `Scope`, `Locality`, `Performance`, `Config`, `BestPractices`).
+- `(disciplina)`: disciplina o subagente detector (`Sintaxis`, `Scope`, `Biki`, `Locality`, `Performance`, `Config`, `BestPractices`).
 - `descripcion`: descripción concisa y accionable; si es `BLOQUEANTE`, indicar la categoría `P0 #1`..`P0 #7`.
 
 ### Ejemplo
@@ -77,13 +77,13 @@ El campo `Estado global` de la entrega final se calcula de forma estricta y dete
 > [!IMPORTANT]
 > Un ítem en estado `NO VERIFICADO` **jamás** se convierte en `PASA`, pero tampoco se confunde con un `NO PASA` bloqueante cuando `bloqueantes == 0`: el estado resultante es `PASA (CON ÍTEMS NO VERIFICADOS)` enumerando los ítems afectados.
 
-## 6. Plantilla de Entrega de 10 Ítems (Cargar únicamente en Paso 10)
+## 6. Plantilla de Entrega de 10 Ítems (Solo Estándar y Completo — Paso 8)
 
-Esta plantilla se carga **exclusivamente en el Paso 10 (Entrega)** tras evaluar [`checklist-entrega.md`](checklist-entrega.md) (bloques A–I) en todos los modos (`Micro`, `Estándar`, `Completo`):
+Esta plantilla se carga **exclusivamente en el Paso 8 (Pruebas, Docs y Entrega)** tras evaluar [`checklist-entrega.md`](checklist-entrega.md) (bloques A–I) y aplica **SOLO a modos `Estándar` y `Completo`** (en modo `Micro` NO se carga `checklist-entrega.md`; usar la Sección 7):
 
 ```markdown
 ## Resumen de revisión
-- Modo: [Micro / Estándar / Completo] (escalado: sí/no)
+- Modo: [Estándar / Completo] (escalado: sí/no)
 - Iteraciones de corrección: N/3
 - Estado global: [PASA / PASA (CON ÍTEMS NO VERIFICADOS: <lista de ítems>) / NO PASA (DETENIDO)]
 
@@ -105,4 +105,19 @@ Esta plantilla se carga **exclusivamente en el Paso 10 (Entrega)** tras evaluar 
 Después de la tabla:
 - Si `Estado global` es `PASA` o `PASA (CON ÍTEMS NO VERIFICADOS)`: entregar código final (con aviso explícito de los ítems no verificados si corresponde), sugerencias no bloqueantes y plan de prueba manual / guía de uso según modo.
 - Si `Estado global` es `NO PASA (DETENIDO)`: omitir código final y presentar el desglose exacto de cada bloqueante abierto (subagente dueño, archivo, línea, P0, causa raíz e intentos fallidos).
+
+## 7. Plantilla Mínima de Entrega (Modo Micro)
+
+Esta plantilla aplica **exclusivamente al modo `Micro`** y **NO requiere cargar [`checklist-entrega.md`](checklist-entrega.md)**. Reporta únicamente el resumen compacto:
+
+```markdown
+## Resumen de entrega (Micro)
+- Modo: Micro (escalado: no)
+- Checklist compacto de dedicado (`sqf-standards.md`): [PASA / NO PASA]
+- Análisis estático (`sqflint` / `--lint`): [PASA / NO PASA / NO VERIFICADO]
+- Estado global: [PASA / PASA (CON ÍTEMS NO VERIFICADOS: <lista>) / NO PASA (DETENIDO)]
+```
+
+- Si `Estado global` es `PASA` o `PASA (CON ÍTEMS NO VERIFICADOS)`: entregar el código final y, si aplica, aviso breve de ítems no verificados y sugerencias no bloqueantes.
+- Si `Estado global` es `NO PASA (DETENIDO)`: omitir el código final y detallar los bloqueantes abiertos.
 <!-- /CANON:ENTREGA -->

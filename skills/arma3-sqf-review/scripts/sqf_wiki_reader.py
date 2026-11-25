@@ -1100,6 +1100,38 @@ def format_synthetic(info: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _has_valid_a3ref_dataset(data_dir: Path, db_path: Path | None = None) -> bool:
+    """Comprueba si data_dir (o db_path) contiene un dataset a3ref válido."""
+    if resolve_wiki_db(db_path, data_dir) is not None:
+        return True
+    return any(
+        (data_dir / fname).is_file()
+        for fname in ("syntax.json", "commands.json", "topics.json", "functions.json")
+    )
+
+
+def _report_not_found(
+    data_path: Path | None,
+    db_path: Path | None,
+    degraded_msg: str,
+    normal_msg: str,
+) -> None:
+    """Emite en stderr el diagnóstico veraz ante ausencia de resultados."""
+    if data_path is not None:
+        if not _has_valid_a3ref_dataset(data_path, db_path=db_path):
+            print(
+                f"NO VERIFICADO: El directorio --wiki-path '{data_path}' no contiene un dataset a3ref válido "
+                "(modo aislado; no se consultó wiki-cache.md)",
+                file=sys.stderr,
+            )
+        else:
+            print(normal_msg, file=sys.stderr)
+    elif is_degraded_mode(data_path, db_path=db_path):
+        print(degraded_msg, file=sys.stderr)
+    else:
+        print(normal_msg, file=sys.stderr)
+
+
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Lector autónomo de la base de conocimiento BIKI (a3ref)")
     parser.add_argument("--command", type=str, default=None, help="Consultar información de un comando")
@@ -1148,13 +1180,12 @@ def main(argv: list[str] | None = None):
                 print(format_synthetic(info))
             sys.exit(0)
         else:
-            if is_degraded_mode(data_path, db_path=db_path):
-                print(
-                    f"NO VERIFICADO: El comando '{args.command}' no está presente en wiki-cache.md (modo degradado SIN_REPLICA)",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"Comando no encontrado: {args.command}", file=sys.stderr)
+            _report_not_found(
+                data_path,
+                db_path,
+                f"NO VERIFICADO: El comando '{args.command}' no está presente en wiki-cache.md (modo degradado SIN_REPLICA)",
+                f"Comando no encontrado: {args.command}",
+            )
             sys.exit(1)
 
     if args.function:
@@ -1166,13 +1197,12 @@ def main(argv: list[str] | None = None):
                 print(format_synthetic(info))
             sys.exit(0)
         else:
-            if is_degraded_mode(data_path, db_path=db_path):
-                print(
-                    f"NO VERIFICADO: La función '{args.function}' no está presente en wiki-cache.md (modo degradado SIN_REPLICA)",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"Función no encontrada: {args.function}", file=sys.stderr)
+            _report_not_found(
+                data_path,
+                db_path,
+                f"NO VERIFICADO: La función '{args.function}' no está presente en wiki-cache.md (modo degradado SIN_REPLICA)",
+                f"Función no encontrada: {args.function}",
+            )
             sys.exit(1)
 
     if args.topic:
@@ -1184,13 +1214,12 @@ def main(argv: list[str] | None = None):
                 print(format_synthetic(info))
             sys.exit(0)
         else:
-            if is_degraded_mode(data_path, db_path=db_path):
-                print(
-                    f"NO VERIFICADO: Tópico '{args.topic}' no disponible (modo degradado SIN_REPLICA)",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"Tópico no encontrado: {args.topic}", file=sys.stderr)
+            _report_not_found(
+                data_path,
+                db_path,
+                f"NO VERIFICADO: Tópico '{args.topic}' no disponible (modo degradado SIN_REPLICA)",
+                f"Tópico no encontrado: {args.topic}",
+            )
             sys.exit(1)
 
     if args.search:
@@ -1199,13 +1228,12 @@ def main(argv: list[str] | None = None):
             print(json.dumps(hits, indent=2, ensure_ascii=False))
             sys.exit(0)
         else:
-            if is_degraded_mode(data_path, db_path=db_path):
-                print(
-                    f"NO VERIFICADO: Sin coincidencias para '{args.search}' en wiki-cache.md (modo degradado SIN_REPLICA)",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"Sin resultados para: {args.search}", file=sys.stderr)
+            _report_not_found(
+                data_path,
+                db_path,
+                f"NO VERIFICADO: Sin coincidencias para '{args.search}' en wiki-cache.md (modo degradado SIN_REPLICA)",
+                f"Sin resultados para: {args.search}",
+            )
             sys.exit(1)
 
     if args.lookup:
@@ -1221,13 +1249,12 @@ def main(argv: list[str] | None = None):
                 print(format_synthetic(to_format))
             sys.exit(0)
         else:
-            if is_degraded_mode(data_path, db_path=db_path):
-                print(
-                    f"NO VERIFICADO: El símbolo '{args.lookup}' no está presente en wiki-cache.md (modo degradado SIN_REPLICA)",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"Símbolo no identificado: {args.lookup}", file=sys.stderr)
+            _report_not_found(
+                data_path,
+                db_path,
+                f"NO VERIFICADO: El símbolo '{args.lookup}' no está presente en wiki-cache.md (modo degradado SIN_REPLICA)",
+                f"Símbolo no identificado: {args.lookup}",
+            )
             sys.exit(1)
 
     parser.print_help()

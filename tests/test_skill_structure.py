@@ -59,6 +59,7 @@ PRODUCTIVE_SCRIPTS = (
     "sqf_orchestrator.py",
     "sqf_wiki_reader.py",
     "sync_wiki_cache.py",
+    "wiki_db_builder.py",
 )
 
 MAX_SKILL_LINES = 100

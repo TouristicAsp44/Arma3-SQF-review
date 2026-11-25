@@ -72,5 +72,7 @@ RESTRICCIONES: <archivos intocables y límites>
 | `references/sqf-standards.md` | Estándar único de escritura + checklist compacto de dedicado (todos los modos) |
 | `references/diferencial-misiones-addons.md` | Criterios exclusivos según `DESTINO: mision` vs `DESTINO: addon` |
 | `references/cba-ace3.md` | **Condicional**: cargar SOLO si `PERFIL` declara `CBA: sí` o `ACE3: sí` |
+| `references/ui-hpp.md` | **Condicional**: cargar SOLO en tareas con UI o archivos `.hpp` |
+| `references/wiki-cache.md` | Consulta puntual vía `grep_search`/`sqf_wiki_reader.py`; nunca carga completa |
 | `references/checklist-entrega.md` | **Solo Estándar/Completo** (bloques A–I); NO cargar en Micro |
 | `agents/README.md` | Catálogo de subagentes y rol de mantenimiento (`sqf-claim-verifier`) |
