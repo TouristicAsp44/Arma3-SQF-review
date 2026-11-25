@@ -1,26 +1,21 @@
 ---
 trigger: always_on
-description: Invariantes SQF/HPP — Arma 3 (scope privado, evaluación perezosa, contexto scheduled, honestidad de verificación y servidor dedicado headless)
+description: Puntero N1 de invariantes SQF Arma 3 (dedicado, scope, unscheduled y honestidad técnica)
 ---
 
-# Invariantes SQF/HPP — Arma 3
+# Invariantes SQF — Arma 3 (Puntero N1)
 
-- Toda variable local declarada con `private` o recibida por `params`; sin fugas al scope global.
-- Evaluación perezosa (if (a && {b})): útil cuando b es costosa; con condiciones triviales puede ser más lenta que la evaluación normal.
-- `sleep` y `waitUntil` solo en entorno programado; en no programado no están permitidos.
-- Lo no ejecutado en servidor dedicado se reporta NO VERIFICADO; nunca se declara completo.
-- Nomenclatura consistente con las convenciones ya usadas en el proyecto.
-- Comentarios inline marcando puntos de reutilización.
-- En .hpp/HUDs: jerarquía visual clara, carga cognitiva mínima, evitar interfaces genéricas por defecto.
+Fuente canónica única:
+- `skills/arma3-sqf-review/references/invariants.md` (7 bloqueantes P0, Puerta de Calidad, honestidad)
+- `skills/arma3-sqf-review/references/sqf-standards.md` (estándar de escritura y checklist compacto)
 
-## Servidor dedicado (headless)
+## Reglas críticas (siempre activas)
 
-Este producto corre en un servidor dedicado (`Arma3Server.exe`): sin interfaz, sin jugador local, `player` es `objNull`. La máquina local es un entorno de prueba, nunca la especificación.
+- **Scope**: toda variable local declarada con `private` o `params`; cero fugas al scope exterior.
+- **Unscheduled**: `sleep`, `uiSleep` y `waitUntil` solo con `canSuspend == true` (nunca en `preInit`, EH o `remoteExecCall`).
+- **Dedicado (headless)**: `player` es `objNull`; lógica de jugador va en `initPlayerLocal.sqf` o por `remoteExec` al `owner`. Diagnóstico con `diag_log`, no `systemChat`.
+- **Cero UI en servidor**: prohibido `hint`, `cutText`, `createDialog`, `uiNamespace`, `ppEffect` en rutas de servidor; `if (hasInterface)` NO la legitima.
+- **Localidad y arranque**: no confundir `isServer`, `isDedicated` y `hasInterface`; sin esperas bloqueantes en `init.sqf`, `initServer.sqf` o `postInit` (delegar a `spawn` o PFH).
+- **Honestidad**: lo no ejecutado en `Arma3Server` o `sqflint` se reporta `NO VERIFICADO`, jamás `PASA`.
 
-- **Interfaz prohibida en rutas de servidor.** `hint`, `hintC`, `titleText`, `cutText`, `dialog`, `createDialog`, `ctrlCreate`, `displayCtrl`, `findDisplay`, `uiNamespace`, `ppEffect` y afines no se usan en ninguna ruta que pueda ejecutarse en el servidor. **Una guarda `if (hasInterface)` no las legitima**: la guarda solo evita el error, no el trabajo inútil. Si hace falta retroalimentación visual, va por `remoteExec` al cliente.
-- **`player` no existe en el servidor.** `player` es `objNull` permanentemente en dedicado. Si la lógica necesita al jugador, va en `initPlayerLocal.sqf` o por `remoteExec` dirigido a su `owner`.
-- **Diagnóstico por `diag_log`**, no con `systemChat` ni `format` hacia `player` (invisibles en dedicado).
-- **Banderas de localidad:** `isServer` (servidor o host), `isDedicated` (dedicado sin interfaz), `hasInterface` (máquina con jugador). No las confundas: un `if (isDedicated)` donde debía ir `if (isServer)` rompe el hosted.
-- **Sin esperas bloqueantes en el arranque.** `sleep`, `uiSleep` y `waitUntil` en `init.sqf`, `initServer.sqf` o `postInit` retienen el hilo de inicialización. Delega a `spawn` desacoplado o Per-Frame Handler.
-
-Para scripts o sistemas nuevos o cambios de locality y red (remoteExec, publicVariable, JIP), usa la skill arma3-sqf-review, que levanta la revisión de subagentes.
+Para scripts nuevos, auditorías o cambios de red/JIP/HC, activar la skill `arma3-sqf-review`.

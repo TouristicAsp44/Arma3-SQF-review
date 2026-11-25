@@ -21,9 +21,7 @@ Paquete de contexto: rutas del código FINAL, plan/contrato si existe, hallazgos
 ## Estructura de la guía (omite secciones que no apliquen)
 1. **Qué hace** (2–4 líneas).
 2. **Requisitos**: mods/DLC, versión, dónde debe correr (servidor dedicado, HC, cliente).
-3. **Instalación**: adaptada estrictamente según el perfil del proyecto (`DESTINO: mision` vs `DESTINO: addon`):
-   - **Si es Misión (`DESTINO: mision`)**: estructura de archivos y carpetas dentro de la misión, líneas exactas para `description.ext` (`CfgFunctions`, `CfgRemoteExec` si aplica), y scripts de ciclo de vida (`init*.sqf`). Prohibido incluir instrucciones de empaquetado PBO ni parámetros de mod.
-   - **Si es Addon (`DESTINO: addon`)**: estructura de carpetas y prefijo PBO, configuración en `config.cpp` (`CfgPatches` con `requiredAddons[]`, `CfgFunctions`, `CfgRemoteExec`), instrucciones de empaquetado (makepbo / hemtt), firma `.bikey`, y parámetros de lanzamiento (`-mod=@tu_mod` o `-serverMod=@tu_mod`). Prohibido referenciar `description.ext`.
+3. **Instalación**: adaptada estrictamente al `DESTINO` declarado (`mision` vs `addon`) siguiendo la matriz estructural de `skills/arma3-sqf-review/references/diferencial-misiones-addons.md` (sin mezclar artefactos de misión y addon ni duplicar sus reglas).
 4. **Configuración**: parámetros/variables configurables con tipo, valor por defecto y efecto.
 5. **API**: por función pública — firma, parámetros, retorno, dónde ejecutarla (máquina, scheduled/unscheduled), efecto de red, ejemplo mínimo copiable.
 6. **Uso desde el editor**: líneas para `init` de objetos, triggers, módulos; ejemplo completo mínimo.

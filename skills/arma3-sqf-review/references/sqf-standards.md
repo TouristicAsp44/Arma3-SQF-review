@@ -47,48 +47,19 @@ Es la fuente canónica de las **reglas de escritura** del equipo.
 ## Reglas de Framework: CBA y ACE3 Condicionales
 
 El código debe adaptarse estrictamente al **Perfil del Proyecto** (`CBA: sí/no`, `ACE3: sí/no`):
-
-### Con CBA declarado (`CBA: sí`)
-1. **Bucles y Tareas Periódicas (PFH)**:
-   - Prohibido crear bucles continuos mediante `spawn { while {true} do { sleep ...; }; }`.
-   - Usar obligatoriamente `CBA_fnc_addPerFrameHandler` y almacenar el identificador de handle para su cancelación con `CBA_fnc_removePerFrameHandler`:
-     ```sqf
-     _handle = [{
-         params ["_args", "_handle"];
-         _args params ["_unit"];
-         if (!alive _unit) exitWith { [_handle] call CBA_fnc_removePerFrameHandler; };
-         // Lógica recurrente
-     }, _cadenciaSegundos, [_unit]] call CBA_fnc_addPerFrameHandler;
-     ```
-2. **Eventos Desacoplados**:
-   - Registrar escuchas: `["TAG_evento", { params ["_arg1", "_arg2"]; ... }] call CBA_fnc_addEventHandler;`.
-   - Emisión orientada a localidad: `CBA_fnc_localEvent`, `CBA_fnc_serverEvent`, `CBA_fnc_globalEvent`, `CBA_fnc_targetEvent`.
-3. **Detección y CfgPatches**:
-   - Detección en tiempo de ejecución: `isClass (configFile >> "CfgPatches" >> "cba_main")`.
-   - Fuente oficial: https://github.com/CBATeam/CBA_A3 (consultado 2026-10-03).
-
-### Con ACE3 declarado (`ACE3: sí`)
-1. **Detección e Integración**:
-   - Detección en tiempo de ejecución: `isClass (configFile >> "CfgPatches" >> "ace_main")`.
-   - Fuente oficial: https://ace3.acemod.org/ (consultado 2026-10-03).
-
-### Sin CBA declarado (`CBA: no`) — Entorno Vanilla Estricto
-1. **Alternativas Vanilla**:
-   - Bucles periódicos: `spawn` controlado con handle almacenado, condición de parada y `sleep`/`uiSleep`, o bien `addMissionEventHandler ["EachFrame", { ... }]` con acumulador de delta de tiempo.
-   - Eventos personalizados: `[missionNamespace, "TAG_evento", { params ["_arg1"]; ... }] call BIS_fnc_addScriptedEventHandler;` y emitir con `[missionNamespace, "TAG_evento", [_arg1]] call BIS_fnc_callScriptedEventHandler;`.
-2. **Prohibición Absoluta de Dependencia Silenciosa**:
-   - Jamás utilizar identificadores o funciones `CBA_fnc_*` ni `ace_*` si el perfil no declara explícitamente CBA/ACE3. La introducción inadvertida de CBA o ACE3 se considera un defecto **Bloqueante**.
+- **Si `CBA: sí` o `ACE3: sí`**: cargar y aplicar [cba-ace3.md](cba-ace3.md) (PFH con `CBA_fnc_addPerFrameHandler`, eventos desacoplados `CBA_fnc_*Event`, detección vía `CfgPatches >> "cba_main"` / `"ace_main"`).
+- **Si `CBA: no` y `ACE3: no` (entorno vanilla estricto)**: usar alternativas vanilla (`spawn` acotado con handle y salida, `EachFrame` con delta time, `BIS_fnc_*ScriptedEventHandler`). Prohibido introducir identificadores `CBA_fnc_*` o `ace_*` (dependencia silenciosa = **Bloqueante**, ver `invariants.md`).
 
 ## Checklist de autoverificación (modo Micro, obligatorio antes de entregar)
 - [ ] Todas las locales con `private`/`params`; params tipados si es función.
-- [ ] Sin comandos de interfaz en rutas de servidor, ni siquiera con guarda hasInterface.
+- [ ] Sin comandos de interfaz en rutas de servidor, ni siquiera con guarda `hasInterface`.
 - [ ] Sin `sleep`/`uiSleep`/`waitUntil` en contexto unscheduled (`preInit`, EHs, `remoteExecCall`).
 - [ ] Sin `sleep` o esperas bloqueantes prolongadas en el hilo principal de `init.sqf`, `initServer.sqf` o `postInit`.
-- [ ] Respetar perfil CBA/ACE3: sin dependencias silenciosas de `CBA_fnc_*` o `ace_*` si `CBA: no`; uso de PFH/eventos si `CBA: sí`.
+- [ ] Respetar perfil CBA/ACE3: sin dependencias silenciosas si `CBA: no`/`ACE3: no`; ver `cba-ace3.md` si aplica.
 - [ ] Funciones remotas (`remoteExec`/`remoteExecCall`) declaradas en whitelist `CfgRemoteExec >> Functions` (`mode = 1`).
 - [ ] Comandos no triviales verificados (o declarados sin verificar).
 - [ ] Condiciones costosas con evaluación perezosa.
 - [ ] Nombres y tag correctos; cabecera presente.
 - [ ] Sin globales sin tag; sin debug residual.
 - [ ] Bucles con cadencia y salida; sin escaneos globales en ciclos frecuentes; EH/objetos/grupos con limpieza.
-- [ ] Si aparece cualquier señal de red → escalar a Estándar.
+- [ ] Si aparece cualquier señal de red, ciclo de vida (`init*.sqf`, `description.ext`, `config.cpp`), scheduler/rendimiento (`while`, `waitUntil`, `spawn`, `execVM`, `EachFrame`, escaneos globales) o el archivo supera 50 líneas → escalar a Estándar (en línea con `../scripts/sqf_models.py`).

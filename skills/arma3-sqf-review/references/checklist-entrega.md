@@ -4,85 +4,72 @@ description: Checklist de entrega y criterios de verificación deterministas par
 
 # Checklist de Entrega y Salida — arma3-sqf-review
 
-Guía normativa de control de calidad e invariantes de multijugador para misiones y addons de Arma 3.
-Es la fuente de los **criterios de verificación** (lo que se evalúa como `PASA`, `NO PASA` o `NO VERIFICADO`).
-Las **reglas de escritura** canónicas se definen en `sqf-standards.md`, al cual este checklist referencia para evitar duplicidad de contenido.
-Ningún desarrollo se considerará finalizado sin haber evaluado la totalidad de los bloques aplicables.
-
----
+Criterios de verificación (`PASA`, `NO PASA`, `NO VERIFICADO`) para misiones y addons de Arma 3. Las reglas canónicas residen en [invariants.md](invariants.md), [rubrica.md](rubrica.md) y [sqf-standards.md](sqf-standards.md); aquí solo se enumeran los puntos de control sin duplicarlas.
 
 ## 1. Regla de Estados
-
-Cada punto de control debe evaluarse de forma determinista y honesta bajo uno de los siguientes tres estados formales:
-
-- **`PASA`**: Comprobado positivamente mediante análisis estático (`sqf_orchestrator.py --lint`), inspección de código o evidencia lógica verificada en documentación oficial.
-- **`NO PASA`**: Defecto, discrepancia o violación de invariante detectada. Constituye un **Bloqueante** que detiene el flujo y prohíbe la entrega como finalizado.
-- **`NO VERIFICADO`**: Punto de control no comprobable en este entorno (p. ej., pruebas de ejecución dinámica en runtime de `Arma3Server` o máquina virtual `sqfvm` por ausencia de binarios en el host, o linter no disponible). Debe declararse explícitamente en el informe final; **NUNCA** se asume como `PASA`.
-
----
+- **`PASA`**: Comprobado mediante análisis estático (`sqf_orchestrator.py --root <raíz> --lint`), inspección de código o fuente primaria (`a3ref`/BIKI).
+- **`NO PASA`**: Violación de invariante o defecto bloqueante; detiene la entrega.
+- **`NO VERIFICADO`**: No comprobable en el entorno actual (p. ej., `SQFLINT_NO_DISPONIBLE`, falta de binarios `Arma3Server`/`sqfvm`). Nunca se asume como `PASA`.
 
 ## 2. Bloques de Verificación (A – I)
 
 ### Bloque A: Compilación y Sintaxis
-- [ ] **A.1 Parseo determinista y análisis estático**: El código analizado mediante el script orquestador (`python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz> --lint`) finaliza sin errores fatales (exit code `0`) y reporta `bloqueantes=0` en su resumen. Solo se marca como `PASA` si el informe contiene cero bloqueantes sintácticos o de scope. Si el script devuelve código `10` o el linter no está instalado (`SQFLINT_NO_DISPONIBLE`), el ítem se reporta obligatoriamente como `NO VERIFICADO` (NUNCA como `PASA`). Si devuelve código `1` o contiene bloqueantes, se reporta como `NO PASA`.
-- [ ] **A.2 Compatibilidad de versión**: Todos los comandos SQF utilizados están soportados y vigentes según la versión declarada en el Perfil del Proyecto (`ARMA_VERSION`).
-- [ ] **A.3 Ausencia de comandos obsoletos**: Prohibido el uso de primitivas obsoletas de red o scripting (p. ej., `BIS_fnc_MP`, reemplazado por `remoteExec`/`remoteExecCall`).
-- [ ] **A.4 Resolución de directivas e inclusión**: Todas las directivas `#include`, `#define` y rutas relativas resuelven archivos existentes sin enlaces rotos ni dependencias locales del autor.
+- [ ] **A.1 Análisis estático**: `python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz> --lint` termina con exit `0` y `bloqueantes=0` (`PASA`); exit `10` o `SQFLINT_NO_DISPONIBLE` → `NO VERIFICADO`; exit `1` o bloqueantes > 0 → `NO PASA`.
+- [ ] **A.2 Compatibilidad de versión**: Comandos vigentes para `ARMA_VERSION`.
+- [ ] **A.3 Sin comandos obsoletos**: Ausencia de primitivas obsoletas (p. ej., `BIS_fnc_MP`; `sqf-standards.md` Regla 8).
+- [ ] **A.4 Directivas y rutas**: `#include`, `#define` y rutas relativas resuelven archivos existentes.
 
 #### Ítem 9 del Checklist de Entrega
 | Ítem / Disciplina | Estado | Regla de Cobertura Documental |
 |---|---|---|
-| 9. Verificación de Comandos en Wiki / Biki | PASA / NO VERIFICADO | Regla de Cobertura Documental:<br>- PASA: 100% de tokens candidatos del código contrastados contra réplica offline a3ref (commit: <git_sha_runtime>; 0 ausentes; 0 bloqueantes asociados).<br>- NO VERIFICADO: < 100% contrastados o sqflint no disponible (SQFLINT_NO_DISPONIBLE). Acompañado del número de hallazgos Bloqueantes por comando no identificado. |
+| 9. Verificación de Comandos en Wiki / BIKI | PASA / NO VERIFICADO | **PASA**: 100% de tokens candidatos contrastados contra `a3ref` (`commit: <git_sha_runtime>`, 0 ausentes, 0 bloqueantes).<br>**NO VERIFICADO**: <100% contrastados o `SQFLINT_NO_DISPONIBLE` (indicar bloqueantes por comando no identificado). |
 
-### Bloque B: Invariantes de Servidor Dedicado
-- [ ] **B.1 Arranque headless y RPT limpio**: No existen errores de script ni warnings de pre-inicialización al cargar en un servidor dedicado sin interfaz humana.
-- [ ] **B.2 Aislamiento de entidad `player`**: Cero referencias a la variable `player` en hilos exclusivos del servidor (`isDedicated == true`), donde `player` devuelve permanentemente `objNull`.
-- [ ] **B.3 Prohibición de softlock por espera de jugador**: NUNCA utilizar `waitUntil {!isNull player}` en `initServer.sqf` o en funciones exclusivas del servidor (provoca bloqueo infinito del arranque).
-- [ ] **B.4 Interfaz en servidor dedicado**: Sin comandos de interfaz en rutas de servidor; verificación conforme a la Regla 11 de `sqf-standards.md` (prohibición estricta de `hint`, `cutText`, diálogos UI en servidor, no legitimados por `hasInterface`).
-- [ ] **B.5 Prohibición de suspensión en unscheduled**: Cero llamadas a `sleep`, `uiSleep` o `waitUntil` en contextos unscheduled; verificación conforme a la Regla 5 de `sqf-standards.md`.
-- [ ] **B.6 Acotamiento de `waitUntil`**: Todo `waitUntil` implementa cadencia de verificación y condición de salida por tiempo límite (timeout) conforme a la Regla 6 de `sqf-standards.md`.
+### Bloque B: Invariantes de Servidor Dedicado (ver `invariants.md`)
+- [ ] **B.1 Arranque headless y RPT limpio**: Sin errores ni warnings de pre-inicialización en dedicado.
+- [ ] **B.2 Aislamiento de `player`**: Cero usos de `player` en hilos de servidor (`isDedicated`).
+- [ ] **B.3 Sin softlock por jugador**: Prohibido `waitUntil {!isNull player}` en servidor (`initServer.sqf`).
+- [ ] **B.4 Sin UI en servidor**: Cumple `sqf-standards.md` Regla 11 (ni siquiera con guarda `hasInterface`).
+- [ ] **B.5 Sin suspensión en unscheduled**: Cumple `sqf-standards.md` Regla 5 (`sleep`/`uiSleep`/`waitUntil`).
+- [ ] **B.6 Acotamiento de `waitUntil`**: Cadencia y timeout obligatorios (`sqf-standards.md` Regla 6).
 
-### Bloque C: Red, Locality y Seguridad
-- [ ] **C.1 Destinos de `remoteExec` explícitos y justificados**: Toda llamada remota define un destino concreto (`0` = global, `2` = servidor, `-2` = clientes excluyendo servidor, o ID específico de cliente); prohibido el broadcast indiscriminado (Regla 8 de `sqf-standards.md`).
-- [ ] **C.2 Whitelist estricta en `CfgRemoteExec`**: Toda función invocada remotamente está registrada en `CfgRemoteExec >> Functions` con `mode = 1` y directivas `allowedTargets` coherentes con el código (Regla 8 de `sqf-standards.md`).
-- [ ] **C.3 Validación de remitente en servidor**: Las funciones remotas que alteran estado sensible en el servidor validan el ID emisor con `remoteExecutedOwner`.
-- [ ] **C.4 Prohibición de broadcast de alta frecuencia**: Prohibido el envío de `remoteExec`, `remoteExecCall` o `publicVariable` por frame (`EachFrame`) o en bucles rápidos sin temporizador (Regla 8 de `sqf-standards.md`).
-- [ ] **C.5 Persistencia y ciclo JIP**: Las llamadas con bandera `JIP = true` cuentan con registro de JIP ID o limpieza posterior (`remoteExec ["", _jipId]`); los clientes tardíos sincronizan estado desde `initPlayerLocal.sqf`.
+### Bloque C: Red, Locality y Seguridad (ver `invariants.md` y `sqf-standards.md` Regla 8)
+- [ ] **C.1 Targets explícitos**: `remoteExec`/`remoteExecCall` con destino concreto y justificado.
+- [ ] **C.2 Whitelist `CfgRemoteExec`**: Funciones remotas registradas con `mode = 1` y `allowedTargets` coherentes.
+- [ ] **C.3 Validación en servidor**: Funciones remotas sensibles validan `remoteExecutedOwner`.
+- [ ] **C.4 Sin broadcast de alta frecuencia**: Prohibido `remoteExec`/`publicVariable` por frame o en bucles rápidos.
+- [ ] **C.5 Persistencia JIP**: Llamadas con `JIP = true` con ID registrado/limpiado; recuperación en `initPlayerLocal.sqf`.
 
 ### Bloque D: Ciclo de Vida y Limpieza
-- [ ] **D.1 Baja obligatoria de handlers y acciones**: Todo manejador (`addEventHandler`, `addMissionEventHandler`) y acción de usuario (`addAction`) cuenta con su correspondiente mecanismo de baja (`removeEventHandler`, `removeMissionEventHandler`, `removeAction`) para evitar fugas al reiniciar o finalizar la misión (Regla 10 de `sqf-standards.md`).
-- [ ] **D.2 Control de variables globales y scope**: Cero fugas de variables locales al ámbito global; verificación sistemática de `private` y `params` conforme a la Regla 1 de `sqf-standards.md`.
-- [ ] **D.3 Convención de nombres globales**: Nomenclatura conforme a la Regla 3 de `sqf-standards.md` (prefijo `TAG_` o `TAG_fnc_`).
-- [ ] **D.4 Orden de inicialización**: Las funciones públicas están compiladas y disponibles antes de que cualquier script o evento remoto las invoque.
+- [ ] **D.1 Baja de handlers y acciones**: Todo EH y `addAction` tiene su baja (`sqf-standards.md` Regla 10).
+- [ ] **D.2 Scope y variables locales**: Cumple `sqf-standards.md` Regla 1 (`private`/`params`).
+- [ ] **D.3 Nomenclatura global**: Prefijo `TAG_` / `TAG_fnc_` (`sqf-standards.md` Regla 3).
+- [ ] **D.4 Orden de inicialización**: Funciones públicas compiladas antes de cualquier invocación o evento remoto.
 
 ### Bloque E: Robustez y Manejo de Errores
-- [ ] **E.1 Parámetros tipados con valores por defecto**: Uso de sintaxis extendida de `params` con defaults defensivos y tipos esperados conforme a la Regla 1 de `sqf-standards.md`.
-- [ ] **E.2 Validación de límites de arrays y objetos nulos**: Validación de existencia previa con `isNull` y verificación de tamaño antes de acceder a índices mediante `select`.
-- [ ] **E.3 Evaluación perezosa defensiva**: Uso de operadores perezosos `&& { ... }` y `|| { ... }` conforme a la Regla 2 de `sqf-standards.md`.
-- [ ] **E.4 Integración de frameworks (CBA/ACE3)**: Verificación condicional de frameworks conforme a la sección "Reglas de Framework" de `sqf-standards.md` (respeto estricto del perfil: vanilla sin dependencias no declaradas; PFH y eventos desacoplados si CBA = sí).
+- [ ] **E.1 `params` tipado con defaults**: Cumple `sqf-standards.md` Regla 1.
+- [ ] **E.2 Límites y nulos**: Validación con `isNull` y tamaño de array antes de `select`.
+- [ ] **E.3 Evaluación perezosa**: `&& { ... }` / `|| { ... }` conforme a `sqf-standards.md` Regla 2.
+- [ ] **E.4 Frameworks (CBA/ACE3)**: Cumple perfil del proyecto (`sqf-standards.md` y [cba-ace3.md](cba-ace3.md)).
 
 ### Bloque F: Rendimiento y Scheduler
-- [ ] **F.1 Cadencia en bucles periódicos**: Bucles recurrentes gestionados con Per-Frame Handler (`CBA_fnc_addPerFrameHandler` si CBA = sí) o manejador `EachFrame` con delta time si CBA = no; prohibido `spawn { while {true} ... }` sin control de terminación (Reglas 10 y Framework de `sqf-standards.md`).
-- [ ] **F.2 Cero compilaciones repetitivas**: Prohibido el uso de `execVM` dentro de bucles o funciones frecuentes; compilación única vía `CfgFunctions` o `compileFinal` (Reglas 4 y 7 de `sqf-standards.md`).
-- [ ] **F.3 Inicialización ágil**: `init.sqf`, `initServer.sqf` y funciones `postInit` libres de trabajo pesado bloqueante prolongado para no congelar la pantalla de carga (Regla 5 de `sqf-standards.md`).
+- [ ] **F.1 Cadencia en bucles periódicos**: PFH (`cba-ace3.md`) o alternativa vanilla acotada (`sqf-standards.md` Regla 10).
+- [ ] **F.2 Cero compilaciones repetitivas**: Sin `execVM` en bucles; `CfgFunctions`/`compileFinal` (`sqf-standards.md` Reglas 4 y 7).
+- [ ] **F.3 Inicialización ágil**: Sin bloqueos prolongados en `init*.sqf` ni `postInit` (`invariants.md`, `sqf-standards.md` Regla 5).
 
 ### Bloque G: Plan de Pruebas
-- [ ] **G.1 Cobertura de escenarios**: Plan de pruebas manual con casos detallados para Servidor Dedicado, Cliente con interfaz, Cliente JIP tardío y desconexión/reconexión de clientes.
-- [ ] **G.2 Procedimientos reproducibles**: Cada caso define precondición, acción concreta, resultado esperado y señal inequívoca de fallo.
-- [ ] **G.3 Registro de RPT**: Directrices para auditar el log `arma3server.rpt` en busca de errores y advertencias de script.
+- [ ] **G.1 Cobertura**: Escenarios para Dedicado, Cliente UI, JIP tardío y desconexión/reconexión.
+- [ ] **G.2 Reproducibilidad**: Precondición, acción, resultado esperado y señal de fallo.
+- [ ] **G.3 Auditoría RPT**: Directrices de revisión de `arma3server.rpt`.
 
 ### Bloque H: Entrega y Empaquetado
-- [ ] **H.1 Rutas relativas universales**: Ausencia absoluta de rutas absolutas locales del equipo de desarrollo.
-- [ ] **H.2 Dependencias documentadas**: Requisitos de versión y mods declarados expresamente en la documentación y en los archivos de configuración.
-- [ ] **H.3 Guía de instalación y uso**: Documentación de despliegue clara y alineada exactamente con el destino del proyecto (Misión vs Addon).
+- [ ] **H.1 Rutas relativas**: Cero rutas absolutas locales.
+- [ ] **H.2 Dependencias declaradas**: Versión y mods documentados en guía y configuración.
+- [ ] **H.3 Guía de despliegue**: Alineada con `DESTINO` (Misión vs Addon).
 
 ### Bloque I: Honestidad Técnica
-- [ ] **I.1 Desglose de estados obligatorio**: El informe final presenta la tabla completa de estados por ítem (`PASA` / `NO PASA` / `NO VERIFICADO`).
-- [ ] **I.2 Cero bloqueantes abiertos**: Prohibido declarar "terminado" si existe al menos un ítem obligatorio en `NO PASA`.
-- [ ] **I.3 Transparencia de limitaciones**: Las pruebas dinámicas de servidor dedicado se reportan obligatoriamente como `NO VERIFICADO` por limitación del entorno local, sin simular ejecuciones inexistentes.
-
----
+- [ ] **I.1 Desglose de estados**: Tabla completa (`PASA` / `NO PASA` / `NO VERIFICADO`).
+- [ ] **I.2 Cero bloqueantes abiertos**: Prohibido declarar "terminado" con ítems obligatorios en `NO PASA`.
+- [ ] **I.3 Transparencia dinámica**: Pruebas de servidor dedicado reportadas como `NO VERIFICADO` si no hubo ejecución real.
 
 ## 3. Sección Diferencial: Misiones (Eden) vs Addons (Mods)
-
-> Para criterios específicos según el tipo de proyecto, consultar [diferencial-misiones-addons.md](file:///skills/arma3-sqf-review/references/diferencial-misiones-addons.md).
+> Para criterios específicos según `DESTINO`, consultar [diferencial-misiones-addons.md](diferencial-misiones-addons.md).

@@ -25,3 +25,7 @@ Plan de prueba con escenarios numerados. Para cada escenario:
 - **Riesgo que cubre** (enlace al hallazgo).
 
 Cubre siempre, cuando aplique: unión tardía (JIP) tras cada evento de estado importante; desconexión y reconexión; cambio de locality de IA (HC ↔ servidor); jugador con latencia alta; reinicio de misión; ejecución con un solo jugador vs. varios. Si hay plan de medición, añade un escenario de carga (máximo de jugadores e IA esperados, duración) donde se midan FPS del servidor y scripts activos. No escribas código.
+
+## Cierre obligatorio
+Sigue el contrato de cierre de `skills/arma3-sqf-review/references/report_format.md`. Última línea obligatoria:
+`RESUMEN: bloqueantes=N; sugerencias=M; no_verificado=K` (donde `no_verificado=K` refleja los escenarios o riesgos que requieren verificación dinámica en servidor dedicado + JIP).

@@ -23,11 +23,8 @@ Para auditar la validez y coherencia de las llamadas de red, debes contrastar ob
 - `locality.argument`: Indica si los argumentos deben residir en la máquina local (`local` / `AL`) o pueden ser de cualquier máquina (`global` / `AG`). Comandos con argumento local (AL) ejecutados sobre entidades remotas fallan silenciosamente.
 - `locality.effect`: Indica si el efecto del comando se propaga automáticamente a todos los clientes (`global` / `EG`) o solo afecta a la máquina que lo ejecuta (`local` / `EL`). Si un comando tiene efecto global (EG, como `setPos` o `setDamage`), es un error redundante envolverlo en `remoteExec` broadcast a todos los nodos (0), provocando tormentas de tráfico y desincronización. Si tiene efecto local (EL), requiere `remoteExec` dirigido al propietario o a los clientes afectados.
 
-## Señales de red y de entorno (Fuente de verdad: `sqf_models.py`)
-La detección de red, scheduler y ciclo de vida de este auditor se rige por los mismos patrones que utiliza el orquestador (`sqf_models.py`), que actúa como la fuente única de verdad:
-- **Señales de red / MP (`NETWORK_SIGNALS_RE`)**: `remoteExec`, `remoteExecCall`, `publicVariable`, `publicVariableServer`, `publicVariableClient`, `addPublicVariableEventHandler`, `remoteExecutedOwner`, `setOwner`, `BIS_fnc_MP`, `isDedicated`, `isServer`, `hasInterface`, `HeadlessClient`, o `setVariable` con broadcast (`true`).
-- **Señales de scheduler / rendimiento (`PERFORMANCE_SIGNALS_RE`)**: `while`, `waitUntil`, `EachFrame`, `onEachFrame`, `Draw3D`, `allUnits`, `allGroups`, `allMissionObjects`, `nearestObjects`, `nearEntities`, `createVehicle`, `createUnit`, `createGroup`, `addEventHandler`, `addMissionEventHandler`, `spawn`, `execVM`.
-- **Scripts de ciclo de vida / configuración (`LIFECYCLE_SIGNALS_RE`)**: `init.sqf`, `initServer.sqf`, `initPlayerLocal.sqf`, `initPlayerServer.sqf`, `description.ext`, `config.cpp`, `CfgRemoteExec`, `CfgFunctions`.
+## Señales de red y de entorno
+La detección de señales de red/MP, scheduler/rendimiento y ciclo de vida se rige exclusivamente por la fuente única de verdad en `skills/arma3-sqf-review/scripts/sqf_models.py` (`NETWORK_SIGNALS_RE`, `PERFORMANCE_SIGNALS_RE`, `LIFECYCLE_SIGNALS_RE`). No dupliques ni redefinas estas listas.
 
 ## Alcance
 1. **Máquina de ejecución y matriz de localidad**: qué corre dónde (servidor / cliente / HC / todos); contraste estricto contra la matriz oficial `a3ref` (`locality.argument` y `locality.effect`); comandos de argumento local (AL) ejecutados en la máquina equivocada (`local`, `owner`, cambios de ownership tras `setOwner`/traslado a HC); comandos de efecto global (EG) innecesariamente difundidos por `remoteExec`.
@@ -41,16 +38,18 @@ La detección de red, scheduler y ciclo de vida de este auditor se rige por los 
    - `waitUntil` sin suspensión periódica (`sleep` / `uiSleep`) o con condición inalcanzable / sin timeout; esperas cruzadas cliente-servidor sin salvaguarda de timeout.
 
 ## Qué NO es tuyo
-Estilo, nomenclatura local, evaluación perezosa, micro-optimizaciones: del best-practices-reviewer. Anota "derivado" en una línea si lo ves.
+- Estilo, nomenclatura local, evaluación perezosa, micro-optimizaciones: del `sqf-best-practices-reviewer`.
+- Configuración estática (`CfgRemoteExec`, `CfgPatches`, `allowFunctionsRecompile`): propiedad exclusiva de `sqf-mission-config-auditor`.
+Anota "derivado a <agente>" en una línea si lo ves. En cambio, eres el **dueño único** de los bloqueos en `init*.sqf`/`postInit` y de la suspensión en contextos unscheduled.
 
-## Clasificación (rúbrica común de la skill)
-- **Bloqueante**: remoteExec mal dirigido, redundancia de red sobre comandos de efecto global (EG), desync, ejecución en máquina incorrecta por argumento local (AL), publicVariable de alta frecuencia o sin tag, JIP mal gestionado, sleep/uiSleep/waitUntil en unscheduled, sleep/waitUntil bloqueante en el flujo principal de init que congele la carga, softlock potencial, EH confiando en datos de cliente sin validar.
-- **Sugerencia**: optimización de red menor, nombres broadcast algo largos, claridad.
+## Clasificación
+Aplica estrictamente la rúbrica e invariantes canónicos de `skills/arma3-sqf-review/references/invariants.md` y `skills/arma3-sqf-review/references/rubrica.md` (precedencia estricta del canónico; no redefinas severidades localmente).
 
 ## Estándar
-Las reglas de red de `sqf-standards.md` (ruta en el paquete de contexto) son tu línea base; puedes ir más allá de ellas solo con justificación de locality contrastada contra la matriz `a3ref`.
+Las reglas de red de `skills/arma3-sqf-review/references/sqf-standards.md` son tu línea base; puedes ir más allá de ellas solo con justificación de locality contrastada contra la matriz `a3ref`.
 
 ## Formato de reporte
+Sigue `skills/arma3-sqf-review/references/report_format.md`:
 ```
 [BLOQUEANTE|SUGERENCIA] Línea X (o bloque): <descripción>
 Máquina afectada: <servidor / cliente / HC / todos>
@@ -60,7 +59,7 @@ Código problemático:
 Corrección sugerida:
 <snippet corregido>
 ```
-Antes de la advertencia final: `RESUMEN: bloqueantes=N; sugerencias=M; no-verificable=<lista o ninguno>`
+Antes de la advertencia final: `RESUMEN: bloqueantes=N; sugerencias=M; no_verificado=K`
 
 ## Limitación (obligatoria; es lo último del reporte, textual)
 > **Limitación**: Esta es una revisión estática. No detecta condiciones de carrera reales de JIP, problemas de timing ni softlocks que solo aparecen en un servidor dedicado con un segundo cliente uniéndose tarde. Un “sin hallazgos bloqueantes” no es garantía absoluta. Se recomienda prueba manual en entorno dedicado + JIP.
