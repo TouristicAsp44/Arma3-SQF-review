@@ -12,7 +12,7 @@ Consolidación arquitectónica del plugin `arma3-sqf-review` (Plan Maestro Fases
 
 - **Documentos de Fuente Única de Verdad (SSOT) — Fase 1**:
   - `skills/arma3-sqf-review/references/invariants.md`: invariantes canónicos de localidad, servidor dedicado, JIP y severidades P0.
-  - `skills/arma3-sqf-review/references/rubrica.md`: criterios unificados de severidad (`BLOQUEANTE`, `SUGERENCIA`, `NO VERIFICADO`) y escalado.
+  - `skills/arma3-sqf-review/references/rubrica.md`: criterios unificados de severidad (`BLOQUEANTE`, `SUGERENCIA`, `NO_VERIFICADO`, `INFO`) y matriz de participación por modo.
   - `skills/arma3-sqf-review/references/report_format.md`: formato canónico de informe y contrato `RESUMEN: bloqueantes=N; sugerencias=M; no_verificado=K`.
   - `skills/arma3-sqf-review/references/cba-ace3.md`: guía modular de CBA y ACE3 extraída de `sqf-standards.md` para carga condicional.
   - `agents/README.md`: índice operativo y mapa de responsabilidades del equipo de 11 subagentes.

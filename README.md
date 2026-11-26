@@ -10,7 +10,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.11+-blue.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/Tests-48%20passing-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Version-2.0.0-informational.svg" alt="Version 2.0.0">
+  <img src="https://img.shields.io/badge/Tests-103%20passing-brightgreen.svg" alt="Tests">
   <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT">
   <img src="https://img.shields.io/badge/Arma%203-Vanilla%20%7C%20CBA%20%7C%20ACE3-orange.svg" alt="Arma 3">
 </p>
@@ -75,7 +76,7 @@ sqf-static-analyzer      sqf-best-practices      sqf-architect   sqf-developer  
 | `sqf-best-practices-reviewer` | Buenas Prácticas | Evaluación perezosa, scope local (`private`), nomenclatura y micro-optimizaciones. | `flash` |
 | `sqf-performance-auditor` | Rendimiento | Carga del scheduler, optimización de bucles por frame (PFH vs EachFrame), escaneos globales y plan de medición. | `flash` |
 | `sqf-mission-config-auditor` | Configuración | Extracción y validación de hechos de `description.ext` o `config.cpp`, `CfgPatches` y whitelists. | `flash` |
-| `sqf-claim-verifier` | Verificación Wiki | Comprobación estricta de comandos contra la base de datos oficial BIKI (`a3ref`) y extracción de SHA en runtime. | `flash` |
+| `sqf-claim-verifier` | Verificación Wiki *(mantenimiento)* | Auditoría de la capa declarativa del plugin contra la réplica oficial BIKI (`a3ref`) y extracción de SHA en runtime (fuera del flujo de usuario). | `flash` |
 | `sqf-test-plan-generator` | Plan de Pruebas | Generación de planes de prueba manuales específicos para servidor dedicado y clientes tardíos (JIP). | `flash` |
 | `sqf-doc-writer` | Documentación | Redacción de guías de uso completas del sistema implementado (instalación, API y multijugador). | `flash` |
 
@@ -157,7 +158,7 @@ python skills/arma3-sqf-review/scripts/wiki_db_builder.py build --data <ruta/hac
 
 ## 🧪 Arnés de Pruebas
 
-El repositorio cuenta con una suite integral de 48 pruebas unitarias y de integración que validan escalados, análisis de scope, fallbacks y el bucle de calidad T09:
+El repositorio cuenta con **103 pruebas automatizadas** (unitarias, de integración, gates estructurales y 12 escenarios golden P0 en `evals/goldens/`) cubriendo los **6 módulos productivos** (`sqf_models`, `sqf_orchestrator`, `sqf_wiki_reader`, `sync_wiki_cache`, `run_sqflint`, `wiki_db_builder`):
 
 ```bash
 python -m pytest tests/ -v

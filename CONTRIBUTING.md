@@ -41,11 +41,12 @@
 - Pasar el linter y formateador `ruff check .` antes de enviar cambios.
 
 ### SQF y Reglas del Plugin
-- Toda regla nueva o modificación de invariantes debe quedar reflejada en:
-  - `skills/arma3-sqf-review/references/sqf-standards.md`
-  - `rules/AGENTS.md`
+- Toda regla nueva o modificación de invariantes debe quedar reflejada en la fuente canónica SSOT:
+  - `skills/arma3-sqf-review/references/invariants.md` (7 Bloqueantes P0 y propiedad de reglas)
+  - `skills/arma3-sqf-review/references/rubrica.md` y `skills/arma3-sqf-review/references/report_format.md`
+  - `skills/arma3-sqf-review/references/sqf-standards.md` y el puntero compacto `rules/AGENTS.md`
 - Respetar los principios de servidor dedicado:
-  - Prohibido el uso de comandos visuales UI (`hint`, `cutText`) en rutas de servidor.
+  - Prohibido el uso de comandos visuales UI (`hint`, `cutText`) en rutas de servidor (`if (hasInterface)` no los legitima).
   - No asumir que `player` existe en servidores dedicados (`player == objNull`).
   - No introducir dependencias silenciosas de CBA o ACE3 si el proyecto declara Vanilla.
 
@@ -53,10 +54,10 @@
 
 ## 🧪 Pruebas Unitarias
 
-Toda corrección o nueva funcionalidad debe incluir su correspondiente test en la carpeta `tests/`.
+Toda corrección o nueva funcionalidad debe incluir su correspondiente test en la carpeta `tests/` (y caso golden en `evals/goldens/` cuando añada o modifique cobertura P0).
 - Usar fixtures deterministas.
-- Los tests no deben requerir conexiones de red activas (usar mocks o la réplica local `a3ref`).
-- Las 48 pruebas existentes deben continuar pasando al 100%.
+- Los tests no deben requerir conexiones de red activas (usar mocks, SQLite temporal o la réplica local `a3ref`).
+- La suite completa (tests unitarios, estructurales y goldens) debe continuar pasando al 100% junto con `ruff check .`.
 
 ---
 

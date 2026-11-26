@@ -12,7 +12,7 @@ description: Fuente canónica (SSOT) de reglas normativas SQF (Arma 3) para arma
 | :--- | :--- | :--- |
 | `references/invariants.md` | `CANON:BLOQUEANTES`, `CANON:PUERTA`, `CANON:HONESTIDAD`, `CANON:PRECEDENCIA`, `CANON:PROPIEDAD` | Los 7 Bloqueantes P0, Puerta de Verificación, Honestidad Técnica, Precedencia y dueños únicos. |
 | [`references/rubrica.md`](rubrica.md) | `CANON:RUBRICA`, `CANON:PARTICIPACION` | Clasificación de criterios adicionales (`Bloqueante (P0)` vs `Sugerencia`) y matriz de participación por modo. |
-| [`references/report_format.md`](report_format.md) | `CANON:REPORT_SCHEMA`, `CANON:ENTREGA` | Esquema `REPORT_SCHEMA_VERSION: 1`, contrato `RESUMEN`, plantilla de entrega de 10 ítems y cómputo de `Estado global`. |
+| [`references/report_format.md`](report_format.md) | `CANON:REPORT_SCHEMA`, `CANON:ENTREGA` | Esquema `REPORT_SCHEMA_VERSION: 1`, contrato `RESUMEN`, plantillas de entrega (mínima en Micro y de 10 ítems en Estándar/Completo) y cómputo de `Estado global`. |
 | [`references/sqf-standards.md`](sqf-standards.md) | — | Reglas de escritura SQF y convenciones de código. |
 | [`references/checklist-entrega.md`](checklist-entrega.md) | — | Bloques de verificación (A–I) previos a la entrega. |
 

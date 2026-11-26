@@ -16,6 +16,7 @@ Documento canónico complementario de [`invariants.md`](invariants.md). Clasific
 - **`Bloqueante (P0)`**: solo existe si el hallazgo corresponde a una de las **7 categorías P0** definidas en `CANON:BLOQUEANTES` de [`invariants.md`](invariants.md). Todo hallazgo bloqueante debe indicar su código P0 (`P0 #1`..`P0 #7`) y su dueño único.
 - **`Sugerencia`**: hallazgo de estilo, legibilidad, robustez defensiva, optimización de red o mejora de rendimiento que **no** dispara ninguno de los 7 P0. No detiene la entrega ni reinicia el ciclo de corrección.
 - **`NO_VERIFICADO`**: condición no comprobable por falta de herramienta (`SQFLINT_NO_DISPONIBLE`), falta de réplica (`SIN_REPLICA`), ausencia de configuración (`description.ext`/`config.cpp`) o falta de entorno `Arma3Server`.
+- **`INFO`**: nota informativa no accionable (p. ej. comando oficial válido con casing canónico exacto en `a3ref`/BIKI no reconocido por `sqflint`). No constituye un criterio adicional, no reinicia el ciclo de corrección y no incrementa `bloqueantes`, `sugerencias` ni `no_verificado` (ver [`report_format.md`](report_format.md)).
 
 ## 2. Clasificación Exacta de Criterios Adicionales
 

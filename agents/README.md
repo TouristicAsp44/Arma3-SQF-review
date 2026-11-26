@@ -8,7 +8,7 @@ Los documentos canónicos del plugin constituyen la **única fuente de verdad t�
 
 1. [`skills/arma3-sqf-review/references/invariants.md`](../skills/arma3-sqf-review/references/invariants.md) — 7 Bloqueantes P0, Puerta de Verificación, Honestidad Técnica, Precedencia y Propiedad de reglas.
 2. [`skills/arma3-sqf-review/references/rubrica.md`](../skills/arma3-sqf-review/references/rubrica.md) — Clasificación exacta de criterios adicionales (`Bloqueante (P0)` vs `Sugerencia`) y matriz de participación por modo.
-3. [`skills/arma3-sqf-review/references/report_format.md`](../skills/arma3-sqf-review/references/report_format.md) — Esquema `REPORT_SCHEMA_VERSION: 1`, contrato obligatorio `RESUMEN: bloqueantes=N; sugerencias=M; no_verificado=K`, plantilla de entrega de 10 ítems y cómputo de `Estado global`.
+3. [`skills/arma3-sqf-review/references/report_format.md`](../skills/arma3-sqf-review/references/report_format.md) — Esquema `REPORT_SCHEMA_VERSION: 1`, contrato obligatorio `RESUMEN: bloqueantes=N; sugerencias=M; no_verificado=K`, plantillas de entrega (mínima en Micro y de 10 ítems en Estándar/Completo) y cómputo de `Estado global`.
 4. [`skills/arma3-sqf-review/references/sqf-standards.md`](../skills/arma3-sqf-review/references/sqf-standards.md) — Estándar de escritura SQF.
 
 > [!IMPORTANT]
