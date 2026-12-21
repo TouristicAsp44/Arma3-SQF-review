@@ -1,0 +1,53 @@
+{
+  "golden_id": "g06b_p06_config_nonascii_assets",
+  "descripcion": "P0 #6/#5: description.ext con ruta no-ASCII ausente en CfgMusic (A+B), db + 0 con espacios (D), carpeta CfgFunctions inexistente (B) y CfgRemoteExec >> Commands omitido sin comandos remotos (E = SUGERENCIA)",
+  "categoria_principal": 6,
+  "determinista": true,
+  "modo_esperado": "Estándar",
+  "bloqueantes_esperados": 3,
+  "sugerencias_esperadas": 2,
+  "archivo_principal": "description.ext",
+  "archivos_config": ["description.ext"],
+  "hallazgos": [
+    {
+      "categoria": 6,
+      "archivo": "description.ext",
+      "linea": 7,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "Config",
+      "descripcion": "Ruta de recurso inexistente en disco ('Scripts\\outro')"
+    },
+    {
+      "categoria": 0,
+      "archivo": "description.ext",
+      "linea": 13,
+      "severidad": "SUGERENCIA",
+      "disciplina": "CfgRemoteExec",
+      "descripcion": "CfgRemoteExec define Functions con mode = 1 pero omite 'class Commands'"
+    },
+    {
+      "categoria": 6,
+      "archivo": "description.ext",
+      "linea": 29,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "Config",
+      "descripcion": "Ruta con caracteres no-ASCII en configuración ('Música\\Intro\\tema.ogg')"
+    },
+    {
+      "categoria": 6,
+      "archivo": "description.ext",
+      "linea": 29,
+      "severidad": "BLOQUEANTE",
+      "disciplina": "Config",
+      "descripcion": "Ruta de recurso inexistente en disco ('Música\\Intro\\tema.ogg')"
+    },
+    {
+      "categoria": 0,
+      "archivo": "description.ext",
+      "linea": 29,
+      "severidad": "SUGERENCIA",
+      "disciplina": "Config",
+      "descripcion": "Volumen en sound[] usa espacios alrededor de 'db' ('db + 0')"
+    }
+  ]
+}

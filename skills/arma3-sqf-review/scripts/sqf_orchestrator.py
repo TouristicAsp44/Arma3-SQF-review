@@ -26,6 +26,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from sqf_models import (
     SQFFinding,
+    audit_config_file,
+    audit_project_configs,
     check_escalation_needed_for_files,
     determine_escalation_reason,
     format_findings_report,
@@ -586,8 +588,28 @@ def run_lint(
     source_code = ""
     file_sources: dict[str, str] = {}
     encoding_findings: list[SQFFinding] = []
+    config_findings: list[SQFFinding] = []
+    config_files: list[str] = []
 
     if os.path.isfile(resolved_target):
+        if os.path.basename(resolved_target).lower() in {"description.ext", "config.cpp"}:
+            config_findings = audit_config_file(
+                resolved_target,
+                project_root=os.path.dirname(resolved_target),
+            )
+            item_9 = compute_item_9_report(
+                config_findings,
+                0,
+                "",
+                source_code="",
+                wiki_path=wiki_path,
+                target=resolved_target,
+                file_sources={},
+            )
+            item_9_status = "NO_VERIFICADO" if ("| NO VERIFICADO |" in item_9) else "PASA"
+            print(format_findings_report(config_findings, item_9_status=item_9_status))
+            print(f"\n{item_9}")
+            return 0
         content, err = read_sqf_file_robust(resolved_target)
         if err:
             finding = SQFFinding(
@@ -608,9 +630,13 @@ def run_lint(
         file_sources[resolved_target] = content
 
     if os.path.isdir(resolved_target):
-        for root, _, filenames in os.walk(resolved_target):
+        for root, dirnames, filenames in os.walk(resolved_target):
+            dirnames[:] = sorted(d for d in dirnames if d not in {".git", "__pycache__", ".pytest_cache"})
             for f in sorted(filenames):
-                if f.lower().endswith(".sqf"):
+                low = f.lower()
+                if low in {"description.ext", "config.cpp"}:
+                    config_files.append(os.path.join(root, f))
+                elif low.endswith(".sqf"):
                     fpath = os.path.join(root, f)
                     content, err = read_sqf_file_robust(fpath)
                     if err:
@@ -627,7 +653,24 @@ def run_lint(
                     else:
                         file_sources[fpath] = content
 
+        if config_files:
+            config_findings = audit_project_configs(resolved_target)
+
         if not file_sources and not encoding_findings:
+            if config_files:
+                item_9 = compute_item_9_report(
+                    config_findings,
+                    0,
+                    "",
+                    source_code="",
+                    wiki_path=wiki_path,
+                    target=resolved_target,
+                    file_sources={},
+                )
+                item_9_status = "NO_VERIFICADO" if ("| NO VERIFICADO |" in item_9) else "PASA"
+                print(format_findings_report(config_findings, item_9_status=item_9_status))
+                print(f"\n{item_9}")
+                return 0
             print("[NO_VERIFICADO] 0: (Sistema): no se encontraron archivos .sqf; el analisis no se ejecuto")
             print("RESUMEN: bloqueantes=0; sugerencias=0; no_verificado=1")
             print("ESTADO: NO VERIFICADO")
@@ -647,11 +690,12 @@ def run_lint(
             evidence=f"No se encontró el ejecutable: {resolved_linter}",
             discipline="Sintaxis",
         )
+        all_findings = [finding, *config_findings]
         item_9 = compute_item_9_report(
             [finding], 3, "SQFLINT_NO_DISPONIBLE", source_code, wiki_path,
             target=resolved_target, file_sources=file_sources
         )
-        report = format_findings_report([finding], item_9_status="NO_VERIFICADO")
+        report = format_findings_report(all_findings, item_9_status="NO_VERIFICADO")
         print(report)
         print(f"\n{item_9}")
         print("Estado: NO VERIFICADO (el linter no está disponible)")
@@ -689,6 +733,8 @@ def run_lint(
     )
     if encoding_findings:
         findings.extend(encoding_findings)
+    if config_findings:
+        findings.extend(config_findings)
 
     item_9 = compute_item_9_report(
         findings, rc, stdout, source_code=source_code, wiki_path=wiki_path,

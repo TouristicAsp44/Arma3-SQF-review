@@ -337,7 +337,7 @@ PERFORMANCE_SIGNALS_RE = re.compile(
 
 LIFECYCLE_SIGNALS_RE = re.compile(
     r"init\.sqf|initServer\.sqf|initPlayerLocal\.sqf|initPlayerServer\.sqf"
-    r"|description\.ext|config\.cpp|CfgRemoteExec|CfgFunctions",
+    r"|description\.ext|config\.cpp|CfgRemoteExec|CfgFunctions|CfgMusic|CfgSounds",
     re.IGNORECASE,
 )
 
@@ -454,3 +454,475 @@ def summarize_escalation(mode: str, reason: str = "") -> str:
     escalado = "si" if mode != "Micro" else "no"
     lines.append(f"RESUMEN: modo={mode}; escalado={escalado}")
     return "\n".join(lines)
+
+
+# ==============================================================================
+# Auditoría determinista de archivos de configuración (description.ext / config.cpp)
+# ==============================================================================
+
+_CONFIG_FILENAMES = frozenset({"description.ext", "config.cpp"})
+_CONFIG_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache"})
+_SOUND_ARRAY_RE = re.compile(r"\bsound\s*\[\s*\]\s*=\s*\{([^}]*)\}", re.IGNORECASE | re.DOTALL)
+_SINGLE_PATH_PROP_RE = re.compile(
+    r'\b(file|loadScreen|overviewPicture|picture\w*)\s*=\s*"([^"]*)"',
+    re.IGNORECASE,
+)
+_INCLUDE_DIRECTIVE_RE = re.compile(r'^\s*#include\s+"([^"]+)"', re.MULTILINE | re.IGNORECASE)
+_DB_SPACE_RE = re.compile(r"\bdb\s+[+-]\s*\d", re.IGNORECASE)
+_FIRST_QUOTED_RE = re.compile(r'"([^"]*)"')
+_MODE_ONE_RE = re.compile(r"\bmode\s*=\s*1\s*;", re.IGNORECASE)
+_MODE_TWO_RE = re.compile(r"\bmode\s*=\s*2\s*;", re.IGNORECASE)
+_REMOTE_EXEC_CALL_RE = re.compile(
+    r"""\bremoteExec(?:Call)?\s*\[\s*(?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE,
+)
+
+
+def _strip_comments_preserve_newlines(code: str) -> str:
+    """Elimina comentarios // y /* ... */ preservando saltos de línea y cadenas."""
+    def replacer(match: re.Match[str]) -> str:
+        s = match.group(0)
+        if s.startswith("/"):
+            return re.sub(r"[^\n]", " ", s)
+        return s
+
+    return _COMMENT_OR_STRING_RE.sub(replacer, code)
+
+
+def _read_config_text(config_path: Path) -> str | None:
+    """Lee un archivo de configuración tolerando UTF-8 (con/sin BOM) y Windows-1252."""
+    try:
+        raw = config_path.read_bytes()
+    except OSError:
+        return None
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return raw.decode("windows-1252")
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def _is_virtual_engine_path(raw_path: str, is_addon_config: bool) -> bool:
+    """Indica si una ruta pertenece al motor/mods o es procedural (no en disco local)."""
+    stripped = raw_path.strip()
+    if not stripped:
+        return True
+    if stripped.startswith(("#(", "$")):
+        return True
+    norm = stripped.replace("\\", "/").lower()
+    if norm.startswith(("a3/", "/a3/")):
+        return True
+    if is_addon_config and norm.startswith("/"):
+        return True
+    return False
+
+
+def _check_ogg_vorbis_header(ogg_path: Path) -> bool:
+    """Verifica que un archivo .ogg comience con OggS y contenga identificador vorbis."""
+    try:
+        with ogg_path.open("rb") as fh:
+            header = fh.read(64)
+    except OSError:
+        return False
+    return header.startswith(b"OggS") and b"vorbis" in header
+
+
+def _extract_class_span(clean_text: str, class_name: str) -> tuple[int, int, str] | None:
+    """Extrae (inicio_clase, inicio_cuerpo, cuerpo_interno) balanceando llaves."""
+    pattern = re.compile(
+        rf"\bclass\s+{re.escape(class_name)}\b(?:\s*:\s*[A-Za-z0-9_]+)?\s*\{{",
+        re.IGNORECASE,
+    )
+    match = pattern.search(clean_text)
+    if match is None:
+        return None
+
+    body_start = match.end()
+    depth = 1
+    i = body_start
+    n = len(clean_text)
+    in_string = False
+
+    while i < n:
+        ch = clean_text[i]
+        if in_string:
+            if ch == '"':
+                if i + 1 < n and clean_text[i + 1] == '"':
+                    i += 2
+                    continue
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return match.start(), body_start, clean_text[body_start:i]
+        i += 1
+    return None
+
+
+def _strip_nested_braces(body: str) -> str:
+    """Reemplaza contenido dentro de llaves anidadas por espacios, preservando saltos de línea."""
+    out: list[str] = []
+    depth = 0
+    i = 0
+    n = len(body)
+    in_string = False
+
+    while i < n:
+        ch = body[i]
+        if in_string:
+            if ch == '"':
+                out.append(ch if depth == 0 else " ")
+                if i + 1 < n and body[i + 1] == '"':
+                    out.append(body[i + 1] if depth == 0 else " ")
+                    i += 2
+                    continue
+                in_string = False
+            else:
+                out.append("\n" if ch == "\n" else (ch if depth == 0 else " "))
+        else:
+            if ch == '"':
+                in_string = True
+                out.append(ch if depth == 0 else " ")
+            elif ch == "{":
+                depth += 1
+                out.append(" ")
+            elif ch == "}":
+                if depth > 0:
+                    depth -= 1
+                out.append(" ")
+            else:
+                out.append("\n" if ch == "\n" else (ch if depth == 0 else " "))
+        i += 1
+    return "".join(out)
+
+
+def _extract_immediate_class_names(body: str) -> set[str]:
+    """Devuelve nombres (en minúsculas) de las subclases directas del cuerpo dado."""
+    immediate = _strip_nested_braces(body)
+    return {
+        name.lower()
+        for name in re.findall(r"\bclass\s+([A-Za-z0-9_]+)\b", immediate, re.IGNORECASE)
+    }
+
+
+def _is_pbo_packaged(cfg_path: Path, base_root: Path) -> bool:
+    """Detecta si el proyecto o la ruta de configuración están empaquetados en PBO."""
+    if any(part.lower().endswith(".pbo") for part in (*cfg_path.parts, *base_root.parts)):
+        return True
+    if base_root.is_dir():
+        try:
+            for entry in base_root.iterdir():
+                if entry.is_file() and entry.suffix.lower() == ".pbo":
+                    return True
+            addons_dir = base_root / "addons"
+            if addons_dir.is_dir():
+                for entry in addons_dir.iterdir():
+                    if entry.is_file() and entry.suffix.lower() == ".pbo":
+                        return True
+        except OSError:
+            return False
+    return False
+
+
+def _project_invokes_remote_command(
+    root: Path,
+    allowed_functions: set[str],
+) -> tuple[bool, list[str]]:
+    """Detecta llamadas remoteExec/remoteExecCall hacia nombres no registrados en Functions."""
+    if not root.is_dir():
+        return False, []
+
+    saw_readable_sqf = False
+    found: list[str] = []
+    seen_lower: set[str] = set()
+
+    for cur_dir, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _CONFIG_SKIP_DIRS)
+        for fname in sorted(filenames):
+            if not fname.lower().endswith(".sqf"):
+                continue
+            text = _read_config_text(Path(cur_dir) / fname)
+            if text is None:
+                continue
+            saw_readable_sqf = True
+            clean_sqf = _strip_comments_preserve_newlines(text)
+            for match in _REMOTE_EXEC_CALL_RE.finditer(clean_sqf):
+                target_name = (match.group(1) if match.group(1) is not None else match.group(2) or "").strip()
+                if not target_name:
+                    continue
+                low = target_name.lower()
+                if low not in allowed_functions and low not in seen_lower:
+                    seen_lower.add(low)
+                    found.append(target_name)
+
+    if not saw_readable_sqf:
+        return False, []
+    return bool(found), found
+
+
+def audit_config_file(
+    config_path: str | Path,
+    project_root: str | Path | None = None,
+) -> list[SQFFinding]:
+    """Audita determinísticamente rutas, recursos OGG y CfgRemoteExec en description.ext/config.cpp."""
+    cfg_path = Path(config_path)
+    base_root = Path(project_root) if project_root is not None else cfg_path.parent
+    raw_text = _read_config_text(cfg_path)
+    if raw_text is None:
+        return []
+
+    clean = _strip_comments_preserve_newlines(raw_text)
+    is_addon_config = cfg_path.name.lower() == "config.cpp"
+    is_pbo = _is_pbo_packaged(cfg_path, base_root)
+    file_label = str(cfg_path)
+    findings: list[SQFFinding] = []
+
+    def check_path(
+        val: str,
+        line_no: int,
+        expect_dir_ok: bool,
+        evidence: str,
+    ) -> None:
+        has_non_ascii = any(ord(ch) > 127 for ch in val)
+        if has_non_ascii:
+            findings.append(
+                SQFFinding(
+                    severity="BLOQUEANTE",
+                    file=file_label,
+                    line=line_no,
+                    description=(
+                        f"Ruta con caracteres no-ASCII en configuración ('{val}'): "
+                        "el motor RV en Windows resuelve rutas ANSI/VFS y falla silenciosamente; "
+                        "usar solo ASCII (P0 #6)"
+                    ),
+                    evidence=evidence,
+                    discipline="Config",
+                )
+            )
+
+        if _is_virtual_engine_path(val, is_addon_config):
+            return
+
+        rel = val.lstrip("\\/").replace("\\", "/")
+        candidate = cfg_path.parent / rel
+        if base_root != cfg_path.parent and not candidate.exists():
+            candidate = base_root / rel
+
+        exists = (candidate.is_file() or candidate.is_dir()) if expect_dir_ok else candidate.is_file()
+        if not exists:
+            if is_pbo:
+                findings.append(
+                    SQFFinding(
+                        severity="NO_VERIFICADO",
+                        file=file_label,
+                        line=line_no,
+                        description=(
+                            f"Ruta de recurso no verificable en disco ('{val}'): "
+                            "proyecto empaquetado en PBO"
+                        ),
+                        evidence=evidence,
+                        discipline="Config",
+                    )
+                )
+            elif is_addon_config:
+                findings.append(
+                    SQFFinding(
+                        severity="SUGERENCIA",
+                        file=file_label,
+                        line=line_no,
+                        description=(
+                            f"Ruta de recurso '{val}' no verificable desde la raiz del proyecto "
+                            "(ruta relativa a la raiz del addon); confirmar sobre el addon empaquetado"
+                        ),
+                        evidence=evidence,
+                        discipline="Config",
+                    )
+                )
+            else:
+                findings.append(
+                    SQFFinding(
+                        severity="BLOQUEANTE",
+                        file=file_label,
+                        line=line_no,
+                        description=f"Ruta de recurso inexistente en disco ('{val}') (P0 #6)",
+                        evidence=evidence,
+                        discipline="Config",
+                    )
+                )
+        elif candidate.is_file() and candidate.suffix.lower() == ".ogg":
+            if not _check_ogg_vorbis_header(candidate):
+                findings.append(
+                    SQFFinding(
+                        severity="BLOQUEANTE",
+                        file=file_label,
+                        line=line_no,
+                        description=(
+                            f"Archivo de audio '{val}' no tiene cabecera Ogg Vorbis válida "
+                            "(OggS/vorbis) (P0 #6)"
+                        ),
+                        evidence=evidence,
+                        discipline="Audio",
+                    )
+                )
+
+    # Reglas A/B/C/D en sound[] = { "ruta", volumen, pitch }
+    for match in _SOUND_ARRAY_RE.finditer(clean):
+        inner = match.group(1)
+        inner_offset = match.start(1)
+        m_path = _FIRST_QUOTED_RE.search(inner)
+        if m_path is not None:
+            val = m_path.group(1)
+            line_no = clean[: inner_offset + m_path.start()].count("\n") + 1
+            check_path(val, line_no, False, match.group(0).strip())
+            rest = inner[m_path.end():]
+            m_db = _DB_SPACE_RE.search(rest)
+            if m_db is not None:
+                db_line = clean[: inner_offset + m_path.end() + m_db.start()].count("\n") + 1
+                findings.append(
+                    SQFFinding(
+                        severity="SUGERENCIA",
+                        file=file_label,
+                        line=db_line,
+                        description=(
+                            "Volumen en sound[] usa espacios alrededor de 'db' "
+                            "(ej. 'db + 0'); usar float ('1') o 'db+0' sin espacios "
+                            "para compatibilidad con herramientas PBO"
+                        ),
+                        evidence=m_db.group(0),
+                        discipline="Config",
+                    )
+                )
+
+    # Reglas A/B/C en propiedades de ruta única (incluye picture*)
+    for match in _SINGLE_PATH_PROP_RE.finditer(clean):
+        prop = match.group(1).lower()
+        val = match.group(2)
+        line_no = clean[: match.start()].count("\n") + 1
+        check_path(val, line_no, prop == "file", match.group(0).strip())
+
+    # Reglas A/B en directivas #include "..."
+    for match in _INCLUDE_DIRECTIVE_RE.finditer(clean):
+        val = match.group(1)
+        line_no = clean[: match.start()].count("\n") + 1
+        check_path(val, line_no, False, match.group(0).strip())
+
+    # Reglas E y F: CfgRemoteExec (Commands omitido condicional + mode = 2 explícito)
+    cre = _extract_class_span(clean, "CfgRemoteExec")
+    if cre is not None:
+        cre_pos, cre_body_start, cre_body = cre
+        fn_span = _extract_class_span(cre_body, "Functions")
+        cmd_span = _extract_class_span(cre_body, "Commands")
+
+        fn_imm = ""
+        if fn_span is not None:
+            _, fn_body_start, fn_body = fn_span
+            fn_imm = _strip_nested_braces(fn_body)
+            m_fn2 = _MODE_TWO_RE.search(fn_imm)
+            if m_fn2 is not None:
+                abs_pos = cre_body_start + fn_body_start + m_fn2.start()
+                line_no = clean[:abs_pos].count("\n") + 1
+                findings.append(
+                    SQFFinding(
+                        severity="BLOQUEANTE",
+                        file=file_label,
+                        line=line_no,
+                        description=(
+                            "CfgRemoteExec >> Functions declara mode = 2 "
+                            "(ejecucion remota arbitraria en MP publicado) (P0 #5)"
+                        ),
+                        evidence=m_fn2.group(0),
+                        discipline="CfgRemoteExec",
+                    )
+                )
+
+        if cmd_span is not None:
+            _, cmd_body_start, cmd_body = cmd_span
+            cmd_imm = _strip_nested_braces(cmd_body)
+            m_cmd2 = _MODE_TWO_RE.search(cmd_imm)
+            if m_cmd2 is not None:
+                abs_pos = cre_body_start + cmd_body_start + m_cmd2.start()
+                line_no = clean[:abs_pos].count("\n") + 1
+                findings.append(
+                    SQFFinding(
+                        severity="BLOQUEANTE",
+                        file=file_label,
+                        line=line_no,
+                        description=(
+                            "CfgRemoteExec >> Commands declara mode = 2 "
+                            "(ejecucion remota arbitraria en MP publicado) (P0 #5)"
+                        ),
+                        evidence=m_cmd2.group(0),
+                        discipline="CfgRemoteExec",
+                    )
+                )
+
+        if fn_span is not None and _MODE_ONE_RE.search(fn_imm) and cmd_span is None:
+            allowed_fns = _extract_immediate_class_names(fn_span[2])
+            scan_root = base_root if base_root.is_dir() else cfg_path.parent
+            invokes_cmd, cmds = _project_invokes_remote_command(scan_root, allowed_fns)
+            cre_line = clean[:cre_pos].count("\n") + 1
+            if invokes_cmd:
+                findings.append(
+                    SQFFinding(
+                        severity="BLOQUEANTE",
+                        file=file_label,
+                        line=cre_line,
+                        description=(
+                            "CfgRemoteExec define Functions con mode = 1 pero omite "
+                            f"'class Commands' y el proyecto invoca comandos remotos ({', '.join(cmds)}) "
+                            "(queda abierto en mode = 2 por defecto; declarar whitelist explícita en Commands) (P0 #5)"
+                        ),
+                        evidence="class CfgRemoteExec",
+                        discipline="CfgRemoteExec",
+                    )
+                )
+            else:
+                findings.append(
+                    SQFFinding(
+                        severity="SUGERENCIA",
+                        file=file_label,
+                        line=cre_line,
+                        description=(
+                            "CfgRemoteExec define Functions con mode = 1 pero omite "
+                            "'class Commands' (queda abierto en mode = 2 por defecto); "
+                            "se recomienda declarar una whitelist explicita en Commands"
+                        ),
+                        evidence="class CfgRemoteExec",
+                        discipline="CfgRemoteExec",
+                    )
+                )
+
+    findings.sort(key=lambda f: (f.line, f.severity))
+    return findings
+
+
+def audit_project_configs(root: str | Path) -> list[SQFFinding]:
+    """Audita todos los archivos description.ext y config.cpp bajo una ruta dada."""
+    root_path = Path(root)
+    if root_path.is_file():
+        if root_path.name.lower() in _CONFIG_FILENAMES:
+            return audit_config_file(root_path, project_root=root_path.parent)
+        return []
+    if not root_path.is_dir():
+        return []
+
+    findings: list[SQFFinding] = []
+    for cur_dir, dirnames, filenames in os.walk(root_path):
+        dirnames[:] = sorted(d for d in dirnames if d not in _CONFIG_SKIP_DIRS)
+        for fname in sorted(filenames):
+            if fname.lower() in _CONFIG_FILENAMES:
+                findings.extend(audit_config_file(Path(cur_dir) / fname, project_root=root_path))
+    return findings

@@ -17,7 +17,7 @@ Criterios de verificación (`PASA`, `NO PASA`, `NO VERIFICADO`) para misiones y 
 - [ ] **A.1 Análisis estático**: `python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz> --lint` termina con exit `0` y `bloqueantes=0` (`PASA`); exit `10` o `SQFLINT_NO_DISPONIBLE` → `NO VERIFICADO`; exit `1` o bloqueantes > 0 → `NO PASA`.
 - [ ] **A.2 Compatibilidad de versión**: Comandos vigentes para `ARMA_VERSION`.
 - [ ] **A.3 Sin comandos obsoletos**: Ausencia de primitivas obsoletas (p. ej., `BIS_fnc_MP`; `sqf-standards.md` Regla 8).
-- [ ] **A.4 Directivas y rutas**: `#include`, `#define` y rutas relativas resuelven archivos existentes.
+- [ ] **A.4 Directivas y rutas**: `#include`, `#define` y rutas de recursos en `description.ext`/`config.cpp` (`CfgMusic`, `CfgSounds`, `CfgFunctions`, imágenes): estrictamente ASCII y existentes en disco (`Ogg Vorbis` válido en `.ogg`).
 
 #### Ítem 9 del Checklist de Entrega
 | Ítem / Disciplina | Estado | Regla de Cobertura Documental |
@@ -34,10 +34,10 @@ Criterios de verificación (`PASA`, `NO PASA`, `NO VERIFICADO`) para misiones y 
 
 ### Bloque C: Red, Locality y Seguridad (ver `invariants.md` y `sqf-standards.md` Regla 8)
 - [ ] **C.1 Targets explícitos**: `remoteExec`/`remoteExecCall` con destino concreto y justificado.
-- [ ] **C.2 Whitelist `CfgRemoteExec`**: Funciones remotas registradas con `mode = 1` y `allowedTargets` coherentes.
+- [ ] **C.2 Whitelist `CfgRemoteExec`**: Funciones y comandos remotos registrados en `Functions` y `Commands` (`mode = 1`, prohibido `mode = 2` explícito; `class Commands` obligatorio ante comandos remotos y recomendado en todo MP, con `allowedTargets` y `jip` coherentes).
 - [ ] **C.3 Validación en servidor**: Funciones remotas sensibles validan `remoteExecutedOwner`.
 - [ ] **C.4 Sin broadcast de alta frecuencia**: Prohibido `remoteExec`/`publicVariable` por frame o en bucles rápidos.
-- [ ] **C.5 Persistencia JIP**: Llamadas con `JIP = true` con ID registrado/limpiado; recuperación en `initPlayerLocal.sqf`.
+- [ ] **C.5 Persistencia JIP**: Llamadas con `JIP = true` con ID registrado/limpiado; recuperación en `initPlayerLocal.sqf`; verificar que cues puntuales (`playMusic`) no re-disparen pistas vencidas a clientes JIP tardíos.
 
 ### Bloque D: Ciclo de Vida y Limpieza
 - [ ] **D.1 Baja de handlers y acciones**: Todo EH y `addAction` tiene su baja (`sqf-standards.md` Regla 10).

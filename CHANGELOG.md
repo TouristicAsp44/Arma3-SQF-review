@@ -4,6 +4,37 @@ Todas las novedades relevantes de este plugin se documentan aquí.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el versionado
 semántico ([SemVer](https://semver.org/lang/es/)).
 
+## [2.1.0] — 2026-12-21
+
+Auditoría determinista de integridad de rutas, recursos de audio y configuración `CfgRemoteExec` en `description.ext` y `config.cpp`, junto con alineación documental de los subagentes y referencias SSOT (sin modificar `SKILL.md` ni `rules/AGENTS.md`; presupuesto preservado en `7631 / 7680 B`).
+
+### Añadido
+
+- **Auditoría determinista de configuración (`scripts/sqf_models.py`, integrada en `scripts/sqf_orchestrator.py --lint`)**:
+  - **Regla A**: detección de rutas con caracteres no-ASCII en `CfgMusic`, `CfgSounds`, `CfgFunctions`, `loadScreen`, `overviewPicture`, claves `picture*` y `#include` (`BLOQUEANTE`, `P0 #6`).
+  - **Regla B**: verificación de existencia en disco resuelta primero contra la raíz del propio archivo de configuración (`description.ext` → `BLOQUEANTE`; `config.cpp` de addon no verificable desde raíz de proyecto → `SUGERENCIA`; proyecto empaquetado en PBO → `NO_VERIFICADO`), eximiendo rutas virtuales del motor (`a3\...`, `#(...)`, prefijos PBO).
+  - **Regla C**: validación de cabecera binaria Ogg Vorbis (`OggS` + `vorbis`) en archivos `.ogg` existentes (`BLOQUEANTE`, `Audio`, `P0 #6`).
+  - **Regla D**: aviso sobre espacios en `db + 0` dentro de entradas `sound[]` (`SUGERENCIA`, preferir `1` o `db+0`).
+  - **Regla E**: detección condicional de `class Commands` omitido cuando `CfgRemoteExec >> Functions` declara `mode = 1` en su cuerpo inmediato (`BLOQUEANTE`, `P0 #5` si el proyecto invoca comandos remotos fuera de `Functions`; `SUGERENCIA` en caso contrario).
+  - **Regla F**: detección de `mode = 2` explícito en el cuerpo inmediato de `CfgRemoteExec >> Functions` o `CfgRemoteExec >> Commands` (`BLOQUEANTE`, `P0 #5`).
+- **Golden y suite de pruebas**:
+  - Nuevo golden determinista `evals/goldens/g06b_p06_config_nonascii_assets/` (`description.ext` + `expected.json`).
+  - Nueva suite `tests/test_config_audit.py` cubriendo reglas A–F, cobertura genérica `picture*`, deduplicación A/B, degradación addon/PBO e integración con `run_lint`.
+  - Cobertura parametrizada de goldens de configuración en `tests/test_goldens.py`.
+
+### Cambiado
+
+- **Documentos SSOT y subagentes**: actualizados `references/rubrica.md` (filas 6, 10 y nueva fila 11), `references/sqf-standards.md` (Regla 8 y nueva Regla 12), `references/checklist-entrega.md` (`A.4`, `C.2`, `C.5`), `agents/sqf-mission-config-auditor.md` (propiedad exclusiva, puntos 1, 2, nuevo punto 8 y limitación conocida L1) y `agents/sqf-locality-auditor.md` (patrón JIP en cues puntuales de `playMusic`).
+- **Preservación de Ítem 9 en `run_lint`**: las ramas de archivo único de configuración y directorio solo-config emiten ahora el bloque de Ítem 9 (`compute_item_9_report`) con su estado honesto, manteniendo exit `0` ante hallazgos `BLOQUEANTE`.
+- **Detección de ciclo de vida**: ampliado `LIFECYCLE_SIGNALS_RE` en `sqf_models.py` con `CfgMusic` y `CfgSounds`.
+
+### Corregido
+
+- **Deduplicación Regla A/B**: una ruta no-ASCII cuyo recurso tampoco existe en disco reporta ahora ambos hallazgos (no-ASCII + inexistencia); la inexistencia solo se suprime cuando el archivo existe en disco bajo nombre Unicode.
+- **Anclaje de `mode` en `CfgRemoteExec`**: la comprobación de `mode = 1` y `mode = 2` se limita al cuerpo inmediato de `Functions`/`Commands`, evitando falsos positivos por claves anidadas en subclases.
+
+---
+
 ## [2.0.0] — 2026-11-25
 
 Consolidación arquitectónica del plugin `arma3-sqf-review` (Plan Maestro Fases 0–3): motor determinista Python estabilizado sin falsos positivos de scope, gobernanza SSOT con Capa 0 ultra-compacta, alineación estricta de los 11 subagentes, fronteras limpias de empaquetado/CI y portabilidad sin rutas absolutas.
@@ -78,5 +109,6 @@ Versión estable inicial del plugin `arma3-sqf-review` para Antigravity.
 - **Soporte de réplica offline BIKI (`a3ref`)**: utilidades `sqf_wiki_reader.py` y `sync_wiki_cache.py` con degradación honesta a `NO VERIFICADO`.
 - **Higiene de repositorio y CI**: `pyproject.toml` con extras `linter` y `dev`, `.gitattributes`, `.gitignore`, `CONTRIBUTING.md`, plantillas de issues, configuración de `ruff` y suite inicial de 48 pruebas unitarias y de integración.
 
+[2.1.0]: https://github.com/TouristicAsp44/Arma3-SQF-review/releases/tag/v2.1.0
 [2.0.0]: https://github.com/TouristicAsp44/Arma3-SQF-review/releases/tag/v2.0.0
 [1.1.0]: https://github.com/TouristicAsp44/Arma3-SQF-review/releases/tag/v1.1.0

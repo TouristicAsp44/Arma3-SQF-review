@@ -1,0 +1,31 @@
+class CfgFunctions
+{
+    class TAG
+    {
+        class Outro
+        {
+            file = "Scripts\outro";
+            class runOutro {};
+        };
+    };
+};
+
+class CfgRemoteExec
+{
+    class Functions
+    {
+        mode = 1;
+        jip = 1;
+        class TAG_fnc_runOutro { allowedTargets = 0; jip = 0; };
+    };
+};
+
+class CfgMusic
+{
+    tracks[] = {};
+    class TAG_Music_Intro
+    {
+        name = "Intro";
+        sound[] = {"Música\Intro\tema.ogg", db + 0, 1.0};
+    };
+};

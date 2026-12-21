@@ -74,6 +74,12 @@ DETERMINISTIC_P01_IDS = [
     for gid, data in sorted(ALL_GOLDENS.items())
     if data.get("determinista") and data.get("categoria_principal") == 1
 ]
+DETERMINISTIC_CONFIG_IDS = [
+    gid
+    for gid, data in sorted(ALL_GOLDENS.items())
+    if data.get("determinista")
+    and data.get("archivo_principal", "").lower() in {"description.ext", "config.cpp"}
+]
 CLEAN_CONTROL_IDS = [
     gid
     for gid, data in sorted(ALL_GOLDENS.items())
@@ -300,3 +306,40 @@ def test_clean_controls_have_zero_false_positives(
     assert resumen is not None, f"Falta línea RESUMEN en salida de {golden_id}:\n{out}"
     assert int(resumen.group("bloqueantes")) == 0
     assert int(resumen.group("sugerencias")) == 0
+
+
+@pytest.mark.parametrize("golden_id", DETERMINISTIC_CONFIG_IDS)
+def test_deterministic_config_goldens_detected_as_bloqueante(
+    golden_id: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """sqf_orchestrator.run_lint detecta hallazgos deterministas en description.ext/config.cpp."""
+    data = ALL_GOLDENS[golden_id]
+    target = GOLDENS_DIR / golden_id / data["archivo_principal"]
+
+    rc = run_lint(target=str(target))
+    out = capsys.readouterr().out
+
+    assert rc == 0, f"run_lint falló (rc={rc}) en {golden_id}; salida:\n{out}"
+
+    findings = [m.groupdict() for m in REPORT_FINDING_RE.finditer(out)]
+    resumen = RESUMEN_RE.search(out)
+    assert resumen is not None, f"Falta línea RESUMEN en salida de {golden_id}:\n{out}"
+    assert int(resumen.group("bloqueantes")) == data["bloqueantes_esperados"]
+    assert int(resumen.group("sugerencias")) == data["sugerencias_esperadas"]
+    assert "| 9. Verificación de Comandos en Wiki / Biki |" in out
+
+    for expected_h in data["hallazgos"]:
+        exp_sev = expected_h["severidad"]
+        exp_line = expected_h["linea"]
+        exp_disc = expected_h["disciplina"].lower()
+        matched = any(
+            f["severity"] == exp_sev
+            and abs(int(f["line"]) - exp_line) <= 1
+            and exp_disc in f["discipline"].lower()
+            for f in findings
+        )
+        assert matched, (
+            f"Golden '{golden_id}': no se encontró {exp_sev} en línea ~{exp_line} "
+            f"con disciplina '{expected_h['disciplina']}'. Hallazgos: {findings}"
+        )
