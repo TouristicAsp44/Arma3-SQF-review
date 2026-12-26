@@ -15,7 +15,7 @@ El agente principal es el **orquestador**: ejecuta el triage, arma el Paquete de
 ## 1. Triage Determinista y Escalado
 
 Determinar el modo obligatoriamente con el script (nunca la raíz del plugin; códigos: `0` OK, `1` error de ruta, `10` `NO VERIFICADO`):
-```bat
+```bash
 python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz del proyecto> --mode-query
 ```
 - **Micro**: 1 archivo `.sqf` aislado, `<= 50` líneas, sin señales de red, ciclo de vida ni scheduler.
@@ -34,7 +34,7 @@ python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz del pro
 
 **Secuencia Estándar/Completo**:
 1. Perfil + Triage (`--mode-query`) → 2. Innovación/Diseño (si aplica) → 3. Verificación wiki local (`scripts/sqf_wiki_reader.py --command <cmd>`, web solo fallback; sin evidencia = `NO VERIFICADO`) + Config → 4. Implementación → 5. Revisión paralela con lint obligatorio:
-```bat
+```bash
 python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz del proyecto> --lint
 ```
 6. Corrección (máx. **3 iteraciones**, orden `locality → performance → best-practices`; re-ejecutar `--lint` + revisor) → 7. Puerta de Calidad (`0` bloqueantes) → 8. Pruebas, Docs y Entrega (`references/checklist-entrega.md`).

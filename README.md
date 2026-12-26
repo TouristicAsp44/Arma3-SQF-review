@@ -10,8 +10,9 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.11+-blue.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/Version-2.0.0-informational.svg" alt="Version 2.0.0">
-  <img src="https://img.shields.io/badge/Tests-103%20passing-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Version-2.2.0-informational.svg" alt="Version 2.2.0">
+  <img src="https://img.shields.io/badge/Tests-146%20passing-brightgreen.svg" alt="Tests">
+  <img src="https://github.com/TouristicAsp44/Arma3-SQF-review/actions/workflows/ci.yml/badge.svg" alt="CI">
   <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT">
   <img src="https://img.shields.io/badge/Arma%203-Vanilla%20%7C%20CBA%20%7C%20ACE3-orange.svg" alt="Arma 3">
 </p>
@@ -121,6 +122,12 @@ Permite fijar un modo explícito desactivando el re-escalado automático:
 python skills/arma3-sqf-review/scripts/sqf_orchestrator.py --root <raíz> --mode Micro --lint
 ```
 
+### 4. Auditoría Determinista de Configuración y Códigos de Salida
+- **`description.ext` / `config.cpp`**: validación integrada en `--lint` para rutas no-ASCII, existencia de recursos (respetando rutas virtuales de mods y `file` relativo en `CfgFunctions`), cabeceras binarias Ogg Vorbis, `db + 0`, `#include` recursivo (con límite de profundidad y protección anti-ciclos), `CfgRemoteExec` (`mode = 2` o `Commands` sin `mode = 1;` explícito, `remoteExec` con o sin corchetes) y lectura robusta UTF-8/UTF-16 BOM/Windows-1252.
+- **Códigos de salida deterministas**:
+  - `sqf_orchestrator.py`: `0` (`PASA` / análisis ejecutado sin `NO_VERIFICADO`), `1` (`FALLIDO` / error de ruta o estado corrupto), `10` (`NO_VERIFICADO`), `20` (`EN_PROGRESO` con bloqueantes pendientes e iteraciones restantes).
+  - `run_sqflint.py`: `0` (sin errores), `1` (errores sintácticos o del analizador), `2` (argumentos o ruta inválida), `3` (`SQFLINT_NO_DISPONIBLE`), `4` (inventario vacío sin archivos `.sqf`).
+
 ---
 
 ## 📦 Instalación y Requisitos
@@ -145,6 +152,8 @@ Para validar comandos y funciones offline con exactitud criptográfica, el plugi
 export SQF_WIKI_DB_PATH="<ruta/hacia/arma3_wiki.db>"      # Índice SQLite/FTS5 (prioritario)
 export SQF_WIKI_DATA_PATH="<ruta/hacia/a3ref/data>"       # Directorio JSON de a3ref
 export A3REF_WIKI_PATH="<ruta/hacia/a3ref/data>"          # Alias compatible con sincronización
+export A3REF_DATA_DIR="<ruta/hacia/a3ref/data>"           # Alias retrocompatible
+export SQF_WIKI_DATA_DIR="<ruta/hacia/a3ref/data>"        # Alias retrocompatible
 ```
 
 Para construir el índice SQLite/FTS5 a partir de los JSON de `a3ref` (sin dependencias externas, solo `stdlib`):
@@ -158,11 +167,15 @@ python skills/arma3-sqf-review/scripts/wiki_db_builder.py build --data <ruta/hac
 
 ## 🧪 Arnés de Pruebas
 
-El repositorio cuenta con **103 pruebas automatizadas** (unitarias, de integración, gates estructurales y 12 escenarios golden P0 en `evals/goldens/`) cubriendo los **6 módulos productivos** (`sqf_models`, `sqf_orchestrator`, `sqf_wiki_reader`, `sync_wiki_cache`, `run_sqflint`, `wiki_db_builder`):
+El repositorio cuenta con **146 pruebas automatizadas** (unitarias, de integración, gates estructurales y 13 escenarios golden P0 en `evals/goldens/`) cubriendo los **6 módulos productivos** (`sqf_models`, `sqf_orchestrator`, `sqf_wiki_reader`, `sync_wiki_cache`, `run_sqflint`, `wiki_db_builder`):
 
 ```bash
 python -m pytest tests/ -v
+ruff check .
+mypy skills/arma3-sqf-review/scripts
 ```
+
+Consulta el historial detallado en [CHANGELOG.md](CHANGELOG.md) y los artefactos publicados en [GitHub Releases](https://github.com/TouristicAsp44/Arma3-SQF-review/releases).
 
 ---
 

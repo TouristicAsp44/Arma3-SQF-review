@@ -430,7 +430,7 @@ def test_mode_query_robust_encodings_utf8_bom_and_windows_1252(tmp_path: Path, c
     bom_dir = tmp_path / "bom_clean"
     bom_dir.mkdir()
     bom_file = bom_dir / "fn_calc.sqf"
-    bom_file.write_bytes(b"\xef\xbb\xbf" + 'private _res = 1 + 2;\n_res\n'.encode("utf-8"))
+    bom_file.write_bytes(b"\xef\xbb\xbf" + b'private _res = 1 + 2;\n_res\n')
     rc = mode_query(root=str(bom_dir))
     out = capsys.readouterr().out
     assert rc == 0
@@ -543,4 +543,173 @@ def test_parse_sqflint_output_biki_deprecated_broken_and_divergent_casing():
     assert "RESUMEN: bloqueantes=1; sugerencias=0; no_verificado=0" in format_findings_report(f_case)
 
 
+def test_parse_sqflint_output_propagates_wiki_path(tmp_path: Path):
+    """parse_sqflint_output propaga wiki_path personalizado al clasificador BIKI."""
+    import json
 
+    from sqf_models import parse_sqflint_output
+
+    wiki_dir = tmp_path / "custom_wiki"
+    wiki_dir.mkdir()
+    (wiki_dir / "commands.json").write_text(
+        json.dumps(
+            {
+                "updated": "2026-12-26T00:00:00Z",
+                "items": [
+                    {
+                        "name": "myCustomCmd",
+                        "title": "myCustomCmd",
+                        "type": "command",
+                        "status": "ok",
+                        "arma3_since": "2.00",
+                        "locality": {"argument": "global", "effect": "global"},
+                        "url": "https://example.invalid/myCustomCmd",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (wiki_dir / "functions.json").write_text(json.dumps({"updated": "2026-12-26T00:00:00Z", "items": []}), encoding="utf-8")
+    (wiki_dir / "index.json").write_text(
+        json.dumps(
+            {
+                "updated": "2026-12-26T00:00:00Z",
+                "items": [
+                    {
+                        "name": "myCustomCmd",
+                        "type": "command",
+                        "status": "ok",
+                        "arma3_since": "2.00",
+                        "locality": {"argument": "global", "effect": "global"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (wiki_dir / "syntax.json").write_text(
+        json.dumps(
+            {
+                "updated": "2026-12-26T00:00:00Z",
+                "commands": {
+                    "mycustomcmd": {"name": "myCustomCmd", "status": "ok", "forms": ["unary"]},
+                },
+                "functions": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (wiki_dir / "topics.json").write_text(json.dumps({"updated": "2026-12-26T00:00:00Z", "items": []}), encoding="utf-8")
+
+    findings = parse_sqflint_output(
+        rc=1,
+        stdout="test.sqf:1: error: can't interpret statement: <Variable(myCustomCmd)> <Array>\n",
+        source_code="myCustomCmd [1];\n",
+        wiki_path=wiki_dir,
+    )
+    assert len(findings) == 1
+    assert findings[0].severity == "INFO"
+    assert findings[0].discipline == "Biki"
+
+
+def test_escalation_micro_lines_and_completo_rules():
+    """Micro <= 50 líneas, > 50 escala a Estándar, y >=4 archivos / >=3 módulos / >=2+JIP escalan a Completo."""
+    code_50 = "\n".join(f"private _v{i} = {i};" for i in range(50))
+    code_51 = "\n".join(f"private _v{i} = {i};" for i in range(51))
+    assert check_escalation_needed(code_50, current_mode="Micro") == "Micro"
+    assert check_escalation_needed(code_51, current_mode="Micro") == "Estándar"
+
+    four_files = {f"fn_{i}.sqf": "private _a = 1;\n" for i in range(4)}
+    assert check_escalation_needed_for_files(four_files, current_mode="Micro") == "Completo"
+
+    three_modules = {
+        "core/fn_a.sqf": "private _a = 1;\n",
+        "ui/fn_b.sqf": "private _b = 1;\n",
+        "ai/fn_c.sqf": "private _c = 1;\n",
+    }
+    assert check_escalation_needed_for_files(three_modules, current_mode="Micro") == "Completo"
+
+    two_files_jip = {
+        "a/fn_a.sqf": "if (didJIP) then {};\n",
+        "a/fn_b.sqf": "private _b = 1;\n",
+    }
+    assert check_escalation_needed_for_files(two_files_jip, current_mode="Micro") == "Completo"
+
+
+def test_evaluate_token_scope_case_insensitive_global_and_return_value():
+    """Scope evalúa PRIVATE sin importar casing, no trata globales sin _ como locales y excluye retornos de valor."""
+    assert evaluate_token_scope("_myVar", "PRIVATE _myVar = 1;\n") == ScopeStatus.LOCAL
+    assert evaluate_token_scope("myGlobal", "myGlobal = 1;\nmyGlobal call fnc_a;\n") == ScopeStatus.NOT_LOCAL
+    assert evaluate_token_scope("_res", "private _res = 1;\n{ _res } call fnc_a;\n") == ScopeStatus.LOCAL
+    assert evaluate_token_scope("_x", "private _x = 1;\n{ _x + 1 } call fnc_a;\n") == ScopeStatus.LOCAL
+
+
+def test_indeterminate_scope_without_source_emits_no_verificado(tmp_path: Path):
+    """Sin código fuente ni coincidencia BIKI, no inventa BLOQUEANTE (Scope)."""
+    from sqf_models import parse_sqflint_output
+
+    empty_wiki = tmp_path / "empty_wiki"
+    empty_wiki.mkdir()
+    findings = parse_sqflint_output(
+        rc=1,
+        stdout="foo.sqf:1: error: can't interpret statement: <Variable(mysteryVar)>\n",
+        source_code="",
+        wiki_path=empty_wiki,
+    )
+    assert len(findings) == 1
+    assert findings[0].severity == "NO_VERIFICADO"
+    assert findings[0].discipline != "Scope"
+
+
+def test_item_9_no_cross_file_basename_collision(tmp_path: Path):
+    """compute_item_9_report no filtra bloqueantes entre archivos homónimos (a/init.sqf vs b/init.sqf)."""
+    from sqf_models import SQFFinding
+    from sqf_orchestrator import compute_item_9_report
+
+    file_a = tmp_path / "a" / "init.sqf"
+    file_b = tmp_path / "b" / "init.sqf"
+    stdout = f"{file_b}:1: warning: <Variable(unknownX)>\n"
+    sources = {str(file_a): "private _a = 1;\n", str(file_b): "private _b = 1;\n"}
+
+    # Control negativo: BLOQUEANTE solo en a/init.sqf no debe contaminar unknownX de b/init.sqf
+    findings_a = [
+        SQFFinding(
+            severity="BLOQUEANTE",
+            file=str(file_a),
+            line=1,
+            discipline="Sintaxis",
+            description="referencia a unknownX",
+            evidence="unknownX",
+        )
+    ]
+    report_neg = compute_item_9_report(
+        findings=findings_a,
+        rc=1,
+        stdout=stdout,
+        file_sources=sources,
+        wiki_path=str(tmp_path / "no_wiki"),
+    )
+    assert "unknownX" in report_neg
+    assert "0 bloqueantes asociados" in report_neg
+
+    # Control positivo: BLOQUEANTE en b/init.sqf sí se asocia a unknownX de b/init.sqf
+    findings_b = [
+        SQFFinding(
+            severity="BLOQUEANTE",
+            file=str(file_b),
+            line=1,
+            discipline="Sintaxis",
+            description="referencia a unknownX",
+            evidence="unknownX",
+        )
+    ]
+    report_pos = compute_item_9_report(
+        findings=findings_b,
+        rc=1,
+        stdout=stdout,
+        file_sources=sources,
+        wiki_path=str(tmp_path / "no_wiki"),
+    )
+    assert "unknownX" in report_pos
+    assert "1 bloqueantes asociados" in report_pos

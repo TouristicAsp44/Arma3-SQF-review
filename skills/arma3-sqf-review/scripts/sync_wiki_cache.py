@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # Agregar carpeta scripts para importar sqf_wiki_reader
@@ -21,10 +22,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from sqf_wiki_reader import (  # noqa: E402
+    _has_valid_a3ref_dataset,
     get_command,
     get_data_git_sha,
     get_function,
     resolve_wiki_root,
+    split_markdown_row,
 )
 
 DEFAULT_CACHE_PATH = SCRIPT_DIR.parent / "references" / "wiki-cache.md"
@@ -59,6 +62,13 @@ def sync_cache(
         return False, f"Error: no existe el archivo {cache_path}"
 
     data_dir = resolve_wiki_root(wiki_path)
+    if not _has_valid_a3ref_dataset(data_dir):
+        return (
+            False,
+            f"NO_VERIFICADO: No se encontró un dataset a3ref válido en '{data_dir}'. "
+            "No se modifica wiki-cache.md para evitar sobrescribir entradas verificadas.",
+        )
+
     data_sha = get_data_git_sha(data_dir)
     today_str = datetime.date.today().isoformat()
 
@@ -74,7 +84,7 @@ def sync_cache(
     if table_header_idx == -1:
         return False, "Error: no se encontró la cabecera de la tabla en wiki-cache.md"
 
-    header_cells = [c.strip() for c in lines[table_header_idx].split("|")[1:-1]]
+    header_cells = split_markdown_row(lines[table_header_idx])
     col_cmd = _find_col(header_cells, ("Comando / Slug", "Comando"))
     col_arg = _find_col(header_cells, ("Arg (AL/AG)", "Arg"))
     col_efe = _find_col(header_cells, ("Efecto (EL/EG)", "Efe"))
@@ -86,7 +96,7 @@ def sync_cache(
             "Error en estructura de columnas de la tabla: se requieren columnas de Comando, Arg, Efecto y Nota",
         )
 
-    assert col_arg is not None and col_efe is not None
+    assert col_cmd is not None and col_arg is not None and col_efe is not None
     col_sintaxis = _find_col(header_cells, ("Sintaxis",))
     col_url = _find_col(header_cells, ("URL Biki",))
     col_estado = _find_col(header_cells, ("Estado",))
@@ -104,17 +114,24 @@ def sync_cache(
         line = lines[i]
         if not line.startswith("|"):
             break
-        m = re.match(r"^\|\s*`([a-zA-Z0-9_]+)`\s*\|", line)
-        if not m:
+        if re.match(r"^\|[-:\s|]+\|?$", line):
             continue
+        cells = split_markdown_row(line)
+        if len(cells) != len(header_cells):
+            return False, (
+                f"Desalineación de columnas en línea {i + 1}: "
+                f"{len(cells)} != {len(header_cells)}"
+            )
+
+        raw_cmd = cells[col_cmd].strip()
+        cmd_match = re.match(r"^`?([a-zA-Z0-9_]+)`?$", raw_cmd)
+        if not cmd_match:
+            return False, f"Formato inválido de comando en fila {row_count + 1} (línea {i + 1}): {raw_cmd!r}"
 
         row_count += 1
-        cmd_name = m.group(1)
-        cells = [c.strip() for c in line.split("|")[1:-1]]
-        if len(cells) != len(header_cells):
-            return False, f"Desalineación de columnas en fila {row_count} ({cmd_name}): {len(cells)} != {len(header_cells)}"
+        cmd_name = cmd_match.group(1)
 
-        # Consultar catálogo a3ref
+        # Consultar catálogo a3ref (aislado al data_dir resuelto)
         info = get_command(cmd_name, data_dir) or get_function(cmd_name, data_dir)
 
         if info:
@@ -182,6 +199,13 @@ def sync_cache(
             f"esperado >= {MIN_CACHE_ROWS}"
         )
 
+    if filas_verificadas == 0:
+        return (
+            False,
+            f"NO_VERIFICADO: 0 filas verificadas en '{data_dir}' sobre {total_filas_tabla} filas. "
+            "No se sobrescribe wiki-cache.md.",
+        )
+
     summary_msg = (
         f"Sincronización analizada: {total_filas_tabla} filas totales | "
         f"{filas_verificadas} verificadas | {filas_ausentes} ausentes | {filas_no_revisadas} no revisadas | "
@@ -196,7 +220,7 @@ def sync_cache(
     backup_note = "sin respaldo externo; configure SQF_WIKI_BACKUP_DIR o --backup-dir para respaldar"
     if resolved_backup_dir is not None:
         resolved_backup_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         ts_bak = resolved_backup_dir / f"wiki-cache.md.{ts}.bak"
         latest_bak = resolved_backup_dir / "wiki-cache.md.bak.latest"
         shutil.copyfile(cache_path, ts_bak)
@@ -206,12 +230,23 @@ def sync_cache(
             return False, f"Error: Falló la creación del respaldo externo en {ts_bak}"
         backup_note = f"respaldado en {ts_bak.name}"
 
-    # Escritura atómica mediante archivo .tmp
-    tmp_path = cache_path.with_suffix(".tmp")
-    tmp_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-    tmp_path.replace(cache_path)
+    # Escritura atómica mediante archivo temporal único
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=".wiki_cache_", suffix=".tmp", dir=cache_path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(new_lines) + "\n")
+        tmp_path.replace(cache_path)
+    except OSError as exc:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError as rm_exc:
+                print(f"[WARN sync_wiki_cache] No se pudo limpiar temporal '{tmp_path}': {rm_exc}", file=sys.stderr)
+        return False, f"Error al escribir wiki-cache.md de forma atómica: {exc}"
 
     return True, f"[EXITO] {summary_msg} (Archivo wiki-cache.md actualizado; {backup_note})."
+
 
 
 def main() -> None:

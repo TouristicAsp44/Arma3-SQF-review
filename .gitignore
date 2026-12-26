@@ -60,3 +60,7 @@ desktop.ini
 # Logs y reportes locales
 *.log
 *.rpt
+
+# Local SQLite wiki indexes
+*.db
+*.sqlite

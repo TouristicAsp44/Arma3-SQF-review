@@ -28,10 +28,12 @@ from sqf_models import (
     SQFFinding,
     audit_config_file,
     audit_project_configs,
+    check_escalation_needed,
     check_escalation_needed_for_files,
     determine_escalation_reason,
     format_findings_report,
     parse_sqflint_output,
+    read_text_robust,
     summarize_escalation,
 )
 from sqf_wiki_reader import (
@@ -47,6 +49,11 @@ from sqf_wiki_reader import (
 # el plugin no arranque en ningun otro equipo, y hacia que el linter se reporte
 # como "no disponible" aunque este perfectamente instalado.
 DEFAULT_LINTER = str(SCRIPT_DIR / "run_sqflint.py")
+_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", "venv"})
+EXIT_PASS = 0
+EXIT_FAIL = 1
+EXIT_UNVERIFIED = 10
+EXIT_IN_PROGRESS = 20
 
 
 def default_mock_agent(prompt: str) -> str:
@@ -65,39 +72,24 @@ def read_sqf_file_robust(path: str) -> tuple[str, str | None]:
     Retorna (contenido_texto, mensaje_error). Si la codificación no es soportada,
     retorna ("", mensaje_error).
     """
-    try:
-        with open(path, "rb") as f:
-            raw = f.read()
-    except OSError as e:
-        return "", f"Error de E/S al leer archivo: {e}"
+    return read_text_robust(path)
 
-    if raw.startswith(b"\xef\xbb\xbf"):
-        try:
-            return raw.decode("utf-8-sig"), None
-        except UnicodeDecodeError as e:
-            return "", f"BOM UTF-8 presente pero fallo de decodificación: {e}"
-    elif raw.startswith(b"\xff\xfe"):
-        try:
-            return raw.decode("utf-16-le"), None
-        except UnicodeDecodeError as e:
-            return "", f"BOM UTF-16 LE presente pero fallo de decodificación: {e}"
-    elif raw.startswith(b"\xfe\xff"):
-        try:
-            return raw.decode("utf-16-be"), None
-        except UnicodeDecodeError as e:
-            return "", f"BOM UTF-16 BE presente pero fallo de decodificación: {e}"
 
-    # Sin BOM: probar UTF-8 estricto
-    try:
-        return raw.decode("utf-8"), None
-    except UnicodeDecodeError:
-        pass
+def _norm_path_key(path_str: str) -> str:
+    return os.path.normcase(os.path.normpath(path_str))
 
-    # Fallback a Windows-1252 / ANSI común en Arma 3
-    try:
-        return raw.decode("windows-1252"), None
-    except UnicodeDecodeError as e:
-        return "", f"Codificación no soportada: {e}"
+
+def _line_matches_file(line: str, target_norm: str, target_abs_norm: str) -> bool:
+    """Comprueba si una línea archivo:línea de stdout pertenece exactamente a la ruta indicada."""
+    m = re.match(r"^(.*?):(\d+):", line.strip())
+    if not m:
+        return False
+    raw_path = m.group(1).strip()
+    if not raw_path:
+        return False
+    raw_norm = _norm_path_key(raw_path)
+    raw_abs_norm = _norm_path_key(os.path.abspath(raw_path))
+    return raw_norm == target_norm or raw_abs_norm == target_abs_norm
 
 
 def compute_item_9_report(
@@ -112,7 +104,7 @@ def compute_item_9_report(
     """Calcula y formatea la fila del Ítem 9 del Checklist con cobertura de tokens y procedencia dinámica (D1, D7).
 
     Soporta análisis de archivo individual o directorio completo, calculando candidatos
-    y restringiendo la asociación de bloqueantes por archivo.
+    y restringiendo la asociación de bloqueantes por ruta normalizada de archivo.
     """
     wiki_root = resolve_wiki_root(wiki_path)
     data_sha = get_data_git_sha(wiki_root)
@@ -137,14 +129,21 @@ def compute_item_9_report(
     per_file_bloqueantes: dict[str, set[str]] = {}
 
     for fpath, fcode in sorted(sources.items()):
-        norm_fpath = os.path.normcase(os.path.normpath(fpath)) if fpath else ""
-        file_findings = [
-            f for f in findings
-            if (not norm_fpath)
-            or os.path.normcase(os.path.normpath(f.file)) == norm_fpath
-            or os.path.basename(f.file) == os.path.basename(fpath)
-            or (not f.file)
-        ]
+        norm_fpath = _norm_path_key(fpath) if fpath else ""
+        abs_norm_fpath = _norm_path_key(os.path.abspath(fpath)) if fpath else ""
+        base_fpath = os.path.normcase(os.path.basename(fpath)) if fpath else ""
+
+        file_findings: list[SQFFinding] = []
+        for f in findings:
+            if not norm_fpath or not f.file:
+                file_findings.append(f)
+                continue
+            f_norm = _norm_path_key(f.file)
+            f_abs_norm = _norm_path_key(os.path.abspath(f.file))
+            if f_norm == norm_fpath or f_abs_norm == abs_norm_fpath:
+                file_findings.append(f)
+            elif not os.path.dirname(f.file) and os.path.normcase(f.file) == base_fpath and len(sources) == 1:
+                file_findings.append(f)
 
         # Fuente 1 (Obligatoria): Identificadores que el analizador efectivamente reportó
         file_linter_tokens: set[str] = set()
@@ -153,9 +152,8 @@ def compute_item_9_report(
                 file_linter_tokens.add(m.group(1))
 
         if fpath:
-            base = os.path.basename(fpath)
             for line in stdout.splitlines():
-                if base in line and "<Variable(" in line:
+                if "<Variable(" in line and _line_matches_file(line, norm_fpath, abs_norm_fpath):
                     for m in re.finditer(r"<Variable\(([a-zA-Z0-9_]+)\)>", line):
                         file_linter_tokens.add(m.group(1))
         elif not file_linter_tokens:
@@ -164,11 +162,17 @@ def compute_item_9_report(
 
         candidates = set(file_linter_tokens)
 
-        # Fuente 2 (Opcional, D1): Identificadores que inician sentencia en el código fuente,
-        # PERO únicamente si existen en el catálogo con grafía canónica exacta.
+        # Fuente 2 (Opcional, D1): Identificadores en inicio de sentencia o posición de llamada,
+        # únicamente si existen en el catálogo con grafía canónica exacta (se omiten locales '_*').
         if fcode:
-            clean = re.sub(r'/\*[\s\S]*?\*/|//.*|"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'', ' ', fcode)
-            for tok in re.findall(r'(?:^|[;{}])\s*([a-zA-Z0-9_]+)\b(?!=)', clean, re.MULTILINE):
+            clean = re.sub(r'/\*[\s\S]*?\*/|//.*|"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'', " ", fcode)
+            raw_tokens: set[str] = set(
+                re.findall(r"(?:^|[;{}])\s*([A-Za-z][A-Za-z0-9_]*)\b(?!\s*=)", clean, re.MULTILINE)
+            )
+            raw_tokens.update(
+                re.findall(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*)\b(?=\s*[\[\"'({;])", clean)
+            )
+            for tok in raw_tokens:
                 info = lookup_syntax_symbol(tok, wiki_root)
                 if info and tok == info.get("canonical_name"):
                     candidates.add(tok)
@@ -183,7 +187,7 @@ def compute_item_9_report(
                 ausentes.add(tok)
 
         # Regla de origen corregida con límites de palabra para evitar subcadenas (D7),
-        # circunscrita estrictamente a los hallazgos del mismo archivo (Requerimiento 6):
+        # circunscrita estrictamente a los hallazgos del mismo archivo:
         bloqueantes: set[str] = set()
         for tok in ausentes:
             pat = re.compile(r"\b" + re.escape(tok) + r"\b|<Variable\(" + re.escape(tok) + r"\)>", re.IGNORECASE)
@@ -255,14 +259,15 @@ def _build_notes_content(findings: list[SQFFinding], iteration: int) -> str:
     return "\n".join(lines)
 
 
-def _archive_previous_notes(resolved_notes_file: str, resolved_archived_notes_dir: str):
+def _archive_previous_notes(resolved_notes_file: str, resolved_archived_notes_dir: str) -> str | None:
     if not os.path.exists(resolved_notes_file):
-        return
+        return None
     os.makedirs(resolved_archived_notes_dir, exist_ok=True)
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     archived_path = os.path.join(resolved_archived_notes_dir, f"notas_revision_{timestamp}.txt")
     shutil.move(resolved_notes_file, archived_path)
     print(f"Notas archivadas en {archived_path}.")
+    return archived_path
 
 
 def _run_linter_on_code(
@@ -306,13 +311,16 @@ def _run_linter_on_code(
         if os.path.exists(temp_sqf_path):
             try:
                 os.remove(temp_sqf_path)
-            except OSError:
-                pass
+            except OSError as exc:
+                print(
+                    f"[WARN sqf_orchestrator] No se pudo eliminar temporal '{temp_sqf_path}': {exc}",
+                    file=sys.stderr,
+                )
 
 
 def _process_iteration_results(
-    findings_objs: list,
-    state: dict,
+    findings_objs: list[SQFFinding],
+    state: dict[str, object],
     iteration: int,
     max_iterations: int,
     resolved_state_file: str,
@@ -338,7 +346,7 @@ def _process_iteration_results(
             state["findings"] = [f.model_dump() for f in findings_objs]
             with open(resolved_state_file, "w", encoding="utf-8") as sf:
                 json.dump(state, sf, indent=2)
-            return 10
+            return EXIT_UNVERIFIED
 
         print("Iteración sin bloqueantes. Validación exitosa.")
         print("ESTADO: PASA")
@@ -346,7 +354,7 @@ def _process_iteration_results(
         state["findings"] = [f.model_dump() for f in findings_objs]
         with open(resolved_state_file, "w", encoding="utf-8") as sf:
             json.dump(state, sf, indent=2)
-        return 0
+        return EXIT_PASS
 
     if dry_run and not bloqueantes:
         print("Dry-run sin bloqueantes: el mock agent no valida código real.")
@@ -355,7 +363,7 @@ def _process_iteration_results(
         state["findings"] = [f.model_dump() for f in findings_objs]
         with open(resolved_state_file, "w", encoding="utf-8") as sf:
             json.dump(state, sf, indent=2)
-        return 10
+        return EXIT_UNVERIFIED
 
     if iteration >= max_iterations:
         print(f"Se alcanzó el límite máximo de {max_iterations} iteraciones con bloqueantes abiertos.")
@@ -372,38 +380,94 @@ def _process_iteration_results(
         if os.path.exists(resolved_state_file):
             try:
                 os.remove(resolved_state_file)
-            except OSError:
-                pass
-        return 1
+            except OSError as exc:
+                print(
+                    f"[WARN sqf_orchestrator] No se pudo eliminar estado previo '{resolved_state_file}': {exc}",
+                    file=sys.stderr,
+                )
+        return EXIT_FAIL
 
     print(f"Bloqueantes pendientes. Guarda estado para iteración {iteration + 1}.")
+    print("ESTADO: EN_PROGRESO")
     state["iteration"] = iteration + 1
     state["status"] = "EN_PROGRESO"
     state["findings"] = [f.model_dump() for f in findings_objs]
     with open(resolved_state_file, "w", encoding="utf-8") as sf:
         json.dump(state, sf, indent=2)
-    return 0
+    return EXIT_IN_PROGRESS
 
 
 def _build_agent_prompt(
     iteration: int,
-    state: dict,
+    state: dict[str, object],
     resolved_notes_file: str,
     input_code: str | None,
     mode: str,
+    previous_notes_text: str | None = None,
 ) -> str:
+    last_code = str(state.get("last_code", "") or "")
     prompt_parts = [
         f"Iteración {iteration} de desarrollo/revisión SQF (Modo: {mode}).",
-        f"Código previo:\n{state.get('last_code', '') or (input_code or '')}",
+        f"Código previo:\n{last_code or (input_code or '')}",
     ]
-    if os.path.exists(resolved_notes_file):
+    if previous_notes_text:
+        prompt_parts.append(f"Notas de la iteración previa:\n{previous_notes_text}")
+    elif os.path.exists(resolved_notes_file):
         try:
-            with open(resolved_notes_file, "r", encoding="utf-8") as nf:
+            with open(resolved_notes_file, encoding="utf-8") as nf:
                 prompt_parts.append(f"Notas de la iteración previa:\n{nf.read()}")
-        except OSError:
-            pass
+        except OSError as exc:
+            print(
+                f"[WARN sqf_orchestrator] No se pudieron leer notas previas '{resolved_notes_file}': {exc}",
+                file=sys.stderr,
+            )
     prompt_parts.append("Genera el código SQF corregido resolviendo todos los bloqueantes.")
     return "\n\n".join(prompt_parts)
+
+
+def _collect_mode_query_files(resolved_root: str) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Recopila archivos SQF/config y devuelve (archivos_leidos, errores_de_lectura)."""
+    sqf_files: dict[str, str] = {}
+    read_errors: list[tuple[str, str]] = []
+    if os.path.isdir(resolved_root):
+        for r_dir, dirnames, f_names in os.walk(resolved_root):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+            for f_name in sorted(f_names):
+                if _is_mode_query_target(f_name):
+                    full_p = os.path.join(r_dir, f_name)
+                    content, err = read_sqf_file_robust(full_p)
+                    if err is None:
+                        sqf_files[full_p] = content
+                    else:
+                        read_errors.append((full_p, err))
+    elif os.path.isfile(resolved_root) and _is_mode_query_target(os.path.basename(resolved_root)):
+        content, err = read_sqf_file_robust(resolved_root)
+        if err is None:
+            sqf_files[resolved_root] = content
+        else:
+            read_errors.append((resolved_root, err))
+    return sqf_files, read_errors
+
+
+def _resolve_orchestrator_mode(
+    mode: str | None,
+    input_root: str | None,
+    input_file: str | None,
+    effective_input_code: str | None,
+) -> str:
+    """Determina el modo respetando override explícito o aplicando triage real (nunca Micro ciego)."""
+    if mode:
+        return mode
+    if input_root and os.path.exists(input_root):
+        files, read_errors = _collect_mode_query_files(os.path.abspath(input_root))
+        if read_errors or not files:
+            return "Estándar"
+        return check_escalation_needed_for_files(files, "Micro")
+    if input_file and os.path.isfile(input_file):
+        return check_escalation_needed_for_files([Path(input_file)], "Micro")
+    if effective_input_code:
+        return check_escalation_needed(effective_input_code, "Micro")
+    return "Estándar"
 
 
 def run_orchestrator(
@@ -463,18 +527,43 @@ def run_orchestrator(
         input_file_path = os.path.abspath(input_file)
         if not os.path.exists(input_file_path):
             raise FileNotFoundError(f"No se encontró el archivo de entrada: {input_file_path}")
-        with open(input_file_path, "r", encoding="utf-8") as f:
-            effective_input_code = f.read()
+        content, err = read_sqf_file_robust(input_file_path)
+        if err is not None:
+            raise ValueError(f"No se pudo leer archivo de entrada '{input_file_path}': {err}")
+        effective_input_code = content
 
-    resolved_mode = mode or "Micro"
+    resolved_mode = _resolve_orchestrator_mode(mode, input_root, input_file, effective_input_code)
+    previous_notes_text: str | None = None
 
     if continuar:
         if not os.path.exists(resolved_state_file):
             print(f"Error: no existe archivo de estado previo en {resolved_state_file}.", file=sys.stderr)
-            return 1
-        with open(resolved_state_file, "r", encoding="utf-8") as sf:
-            state = json.load(sf)
-        iteration = state.get("iteration", 1)
+            return EXIT_FAIL
+        try:
+            with open(resolved_state_file, encoding="utf-8") as sf:
+                loaded_state = json.load(sf)
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Error al cargar estado previo '{resolved_state_file}': {exc}", file=sys.stderr)
+            return EXIT_FAIL
+        if not isinstance(loaded_state, dict):
+            print(f"Error: estado previo inválido en '{resolved_state_file}' (se esperaba objeto JSON).", file=sys.stderr)
+            return EXIT_FAIL
+        state: dict[str, object] = loaded_state
+        raw_iter = state.get("iteration", 1)
+        iteration = int(raw_iter) if isinstance(raw_iter, int | str) else 1
+        if mode is None and isinstance(state.get("mode"), str):
+            resolved_mode = str(state["mode"])
+
+        # Leer notas previas ANTES de archivarlas para que el agente reciba siempre la realimentación
+        if os.path.exists(resolved_notes_file):
+            try:
+                with open(resolved_notes_file, encoding="utf-8") as nf:
+                    previous_notes_text = nf.read()
+            except OSError as exc:
+                print(
+                    f"[WARN sqf_orchestrator] No se pudieron leer notas previas '{resolved_notes_file}': {exc}",
+                    file=sys.stderr,
+                )
         _archive_previous_notes(resolved_notes_file, resolved_archived_notes_dir)
     else:
         iteration = 1
@@ -492,6 +581,7 @@ def run_orchestrator(
         resolved_notes_file,
         effective_input_code,
         resolved_mode,
+        previous_notes_text=previous_notes_text,
     )
 
     new_code = effective_agent(agent_prompt)
@@ -530,8 +620,10 @@ def read_input_code(input_path: str | None) -> str | None:
     resolved = os.path.abspath(input_path)
     if not os.path.exists(resolved):
         raise FileNotFoundError(f"No se encontró el archivo de entrada: {resolved}")
-    with open(resolved, "r", encoding="utf-8") as f:
-        return f.read()
+    content, err = read_sqf_file_robust(resolved)
+    if err is not None:
+        raise ValueError(f"No se pudo leer el archivo de entrada '{resolved}': {err}")
+    return content
 
 
 def _is_mode_query_target(filename: str) -> bool:
@@ -543,21 +635,15 @@ def mode_query(root: str | None = None) -> int:
     resolved_root = os.path.abspath(root) if root else os.getcwd()
     if not os.path.exists(resolved_root):
         print(f"ERROR: La ruta '{resolved_root}' no existe.", file=sys.stderr)
-        return 1
+        return EXIT_FAIL
 
-    sqf_files: dict[str, str] = {}
-    if os.path.isdir(resolved_root):
-        for r_dir, _, f_names in os.walk(resolved_root):
-            for f_name in sorted(f_names):
-                if _is_mode_query_target(f_name):
-                    full_p = os.path.join(r_dir, f_name)
-                    content, err = read_sqf_file_robust(full_p)
-                    if err is None:
-                        sqf_files[full_p] = content
-    elif os.path.isfile(resolved_root) and _is_mode_query_target(os.path.basename(resolved_root)):
-        content, err = read_sqf_file_robust(resolved_root)
-        if err is None:
-            sqf_files[resolved_root] = content
+    sqf_files, read_errors = _collect_mode_query_files(resolved_root)
+    if read_errors:
+        print("ESTADO: NO VERIFICADO")
+        for path, err in read_errors:
+            print(f"[NO_VERIFICADO] {path}: {err}")
+        print("No se decide ningun modo por archivos ilegibles o con codificación no soportada.")
+        return EXIT_UNVERIFIED
 
     try:
         mode = check_escalation_needed_for_files(sqf_files, "Micro")
@@ -566,11 +652,22 @@ def mode_query(root: str | None = None) -> int:
         print(str(exc))
         print("No se decide ningun modo. Revisa la ruta de --root: el modo mas permisivo")
         print("no se concede por defecto ante un inventario vacio.")
-        return 10
+        return EXIT_UNVERIFIED
 
     reason = determine_escalation_reason(sqf_files, mode)
     print(summarize_escalation(mode, reason))
-    return 0
+    return EXIT_PASS
+
+
+def _describe_unverified_reason(findings: list[SQFFinding], rc: int, stdout: str) -> str:
+    if rc == 3 or "SQFLINT_NO_DISPONIBLE" in stdout:
+        return "el linter no está disponible"
+    if rc == 4 or "NO SE ENCONTRARON ARCHIVOS .sqf" in stdout:
+        return "no se encontraron archivos .sqf"
+    for f in findings:
+        if f.severity == "NO_VERIFICADO":
+            return f.description
+    return "verificación incompleta"
 
 
 def run_lint(
@@ -583,7 +680,7 @@ def run_lint(
     resolved_target = os.path.abspath(target) if target else os.getcwd()
     if not os.path.exists(resolved_target):
         print(f"ERROR: La ruta '{resolved_target}' no existe.", file=sys.stderr)
-        return 1
+        return EXIT_FAIL
 
     source_code = ""
     file_sources: dict[str, str] = {}
@@ -609,7 +706,11 @@ def run_lint(
             item_9_status = "NO_VERIFICADO" if ("| NO VERIFICADO |" in item_9) else "PASA"
             print(format_findings_report(config_findings, item_9_status=item_9_status))
             print(f"\n{item_9}")
-            return 0
+            if any(f.severity == "NO_VERIFICADO" for f in config_findings):
+                reason = _describe_unverified_reason(config_findings, 0, "")
+                print(f"Estado: NO VERIFICADO ({reason})")
+                return EXIT_UNVERIFIED
+            return EXIT_PASS
         content, err = read_sqf_file_robust(resolved_target)
         if err:
             finding = SQFFinding(
@@ -625,13 +726,13 @@ def run_lint(
             print(report)
             print(f"\n{item_9}")
             print("Estado: NO VERIFICADO (codificación no soportada)")
-            return 10
+            return EXIT_UNVERIFIED
         source_code = content
         file_sources[resolved_target] = content
 
     if os.path.isdir(resolved_target):
         for root, dirnames, filenames in os.walk(resolved_target):
-            dirnames[:] = sorted(d for d in dirnames if d not in {".git", "__pycache__", ".pytest_cache"})
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
             for f in sorted(filenames):
                 low = f.lower()
                 if low in {"description.ext", "config.cpp"}:
@@ -670,11 +771,15 @@ def run_lint(
                 item_9_status = "NO_VERIFICADO" if ("| NO VERIFICADO |" in item_9) else "PASA"
                 print(format_findings_report(config_findings, item_9_status=item_9_status))
                 print(f"\n{item_9}")
-                return 0
+                if any(f.severity == "NO_VERIFICADO" for f in config_findings):
+                    reason = _describe_unverified_reason(config_findings, 0, "")
+                    print(f"Estado: NO VERIFICADO ({reason})")
+                    return EXIT_UNVERIFIED
+                return EXIT_PASS
             print("[NO_VERIFICADO] 0: (Sistema): no se encontraron archivos .sqf; el analisis no se ejecuto")
             print("RESUMEN: bloqueantes=0; sugerencias=0; no_verificado=1")
             print("ESTADO: NO VERIFICADO")
-            return 10
+            return EXIT_UNVERIFIED
 
     resolved_linter = (
         os.path.abspath(str(linter_executable))
@@ -699,7 +804,7 @@ def run_lint(
         print(report)
         print(f"\n{item_9}")
         print("Estado: NO VERIFICADO (el linter no está disponible)")
-        return 10
+        return EXIT_UNVERIFIED
 
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -730,6 +835,7 @@ def run_lint(
         stdout,
         source_code=source_code,
         file_sources=file_sources or None,
+        wiki_path=wiki_path,
     )
     if encoding_findings:
         findings.extend(encoding_findings)
@@ -745,14 +851,19 @@ def run_lint(
     print(report)
     print(f"\n{item_9}")
 
-    if any(f.severity == "NO_VERIFICADO" for f in findings) or rc == 3 or "SQFLINT_NO_DISPONIBLE" in stdout:
-        print("Estado: NO VERIFICADO (el linter no está disponible)")
-        return 10
+    if (
+        any(f.severity == "NO_VERIFICADO" for f in findings)
+        or rc in (3, 4)
+        or "SQFLINT_NO_DISPONIBLE" in stdout
+    ):
+        reason = _describe_unverified_reason(findings, rc, stdout)
+        print(f"Estado: NO VERIFICADO ({reason})")
+        return EXIT_UNVERIFIED
 
-    return 0
+    return EXIT_PASS
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Orquestador SQF Antigravity")
     parser.add_argument("--continuar", action="store_true", help="Continuar sesión previa")
     parser.add_argument("--state-file", type=str, default=None, help="Ruta al archivo de estado")
@@ -799,24 +910,24 @@ def main():
                 loc = info["locality"]
                 print(f"Locality: Argumento={loc.get('argument')}, Efecto={loc.get('effect')}")
             print(json.dumps(info, indent=2, ensure_ascii=False))
-            sys.exit(0)
+            sys.exit(EXIT_PASS)
         else:
             print(f"Símbolo no encontrado en a3ref: {args.wiki}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(EXIT_FAIL)
 
     if args.update_wiki:
         wiki_root = resolve_wiki_root(args.wiki_path)
         ok, msg = update_wiki(wiki_root)
         if ok:
             print(f"Actualización de Wiki: {msg}")
-            sys.exit(0)
+            sys.exit(EXIT_PASS)
         else:
             print(f"Error al sincronizar wiki: {msg}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(EXIT_FAIL)
 
     if args.mode_query and args.lint:
         print("ERROR: --mode-query y --lint son mutuamente excluyentes.", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(EXIT_FAIL)
 
     if args.mode_query:
         target_root = args.input_root or (args.files[0] if args.files else ".")
@@ -846,8 +957,9 @@ def main():
         sys.exit(code)
     except (FileNotFoundError, ValueError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(EXIT_FAIL)
 
 
 if __name__ == "__main__":
     main()
+

@@ -14,6 +14,7 @@ import argparse
 import copy
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -34,27 +35,66 @@ if str(_SCRIPT_DIR) not in sys.path:
 _PLUGIN_ROOT = _SCRIPT_DIR.parents[2] if len(_SCRIPT_DIR.parents) >= 3 else _SCRIPT_DIR.parent
 _SKILL_DIR = _SCRIPT_DIR.parent
 _WIKI_CACHE_FILE = _SKILL_DIR / "references" / "wiki-cache.md"
+_DATA_ENV_VARS = ("SQF_WIKI_DATA_PATH", "A3REF_WIKI_PATH", "A3REF_DATA_DIR", "SQF_WIKI_DATA_DIR")
+
+
+def _warn(msg: str) -> None:
+    print(f"[WARN sqf_wiki_reader] {msg}", file=sys.stderr)
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def split_markdown_row(line: str) -> list[str]:
+    """Divide una fila Markdown por '|' respetando escapes '\\|' y tramos entre backticks."""
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith("\\|"):
+        stripped = stripped[:-1]
+
+    cells: list[str] = []
+    current: list[str] = []
+    in_backticks = False
+    i = 0
+    n = len(stripped)
+    while i < n:
+        ch = stripped[i]
+        if ch == "\\" and i + 1 < n and stripped[i + 1] == "|":
+            current.append("\\|")
+            i += 2
+            continue
+        if ch == "`":
+            in_backticks = not in_backticks
+            current.append(ch)
+        elif ch == "|" and not in_backticks:
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    cells.append("".join(current).strip())
+    return cells
 
 
 def _discover_default_wiki_path() -> Path:
     """Descubre dinámicamente la ubicación de los datos de la wiki por proximidad o estándar de usuario.
 
-    Orden de precedencia (sin eliminar ningún candidato histórico):
-      1) ``--wiki-path`` (argumento CLI, se aplica en :func:`resolve_wiki_root`).
-      2) Variable de entorno ``SQF_WIKI_DATA_PATH``.
-      3) Candidatos por proximidad y estándar de usuario (lista histórica).
+    Orden de precedencia:
+      1) ``--wiki-path`` (argumento CLI, aplicado en :func:`resolve_wiki_root`).
+      2) Variables de entorno unificadas (``SQF_WIKI_DATA_PATH``, ``A3REF_WIKI_PATH``,
+         ``A3REF_DATA_DIR``, ``SQF_WIKI_DATA_DIR``).
+      3) Candidatos por proximidad y estándar de usuario.
       4) Fallback empaquetado junto al paquete de la skill.
-
-    Ninguna ruta es absoluta en código: todas se derivan de ``Path(__file__)``,
-    de una variable de entorno declarada o del home del usuario mediante la
-    lista blanca ``~`` (``.a3ref``, ``.gemini``).
     """
     plugin_root = _PLUGIN_ROOT
-    env_path = os.environ.get("SQF_WIKI_DATA_PATH")
-    if env_path:
-        p_env = Path(env_path).expanduser()
-        if p_env.is_dir() and ((p_env / "syntax.json").exists() or (p_env / "commands.json").exists()):
-            return p_env
+    for env_name in _DATA_ENV_VARS:
+        env_path = os.environ.get(env_name)
+        if env_path:
+            p_env = Path(env_path).expanduser()
+            if p_env.is_dir() and ((p_env / "syntax.json").exists() or (p_env / "commands.json").exists()):
+                return p_env
     candidates = [
         plugin_root.parent / "Wiki" / "data",
         plugin_root.parent / "wiki" / "data",
@@ -68,7 +108,12 @@ def _discover_default_wiki_path() -> Path:
     return plugin_root / "data"
 
 
-DEFAULT_WIKI_PATH = _discover_default_wiki_path()
+def __getattr__(name: str) -> Any:
+    # Diferir descubrimiento de ruta para evitar I/O en tiempo de importación
+    if name == "DEFAULT_WIKI_PATH":
+        return _discover_default_wiki_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Cachés indexadas por ruta canónica resuelta (D3)
 _syntax_caches: dict[str, dict[str, Any]] = {}
@@ -89,11 +134,11 @@ def clear_caches() -> None:
     _commands_caches.clear()
     _functions_caches.clear()
     _wiki_cache_data = None
-    for conn in _db_connections.values():
+    for key, conn in list(_db_connections.items()):
         try:
             conn.close()
-        except Exception:
-            pass
+        except sqlite3.Error as exc:
+            _warn(f"Error al cerrar conexión SQLite '{key}': {exc}")
     _db_connections.clear()
 
 
@@ -124,12 +169,23 @@ def load_wiki_cache_md(cache_path: Path | None = None) -> dict[str, dict[str, An
             _wiki_cache_data = entries
         return entries
 
-    text = target.read_text(encoding="utf-8")
+    try:
+        text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        _warn(f"No se pudo leer wiki-cache.md en '{target}': {exc}")
+        if cache_path is None:
+            _wiki_cache_data = entries
+        return entries
+
     for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("|") or line.startswith("|---") or "Comando" in line:
+        stripped = line.strip()
+        if (
+            not stripped.startswith("|")
+            or re.match(r"^\|[-:\s|]+\|?$", stripped)
+            or stripped.startswith("| Comando")
+        ):
             continue
-        parts = [p.strip() for p in line.split("|")[1:-1]]
+        parts = split_markdown_row(stripped)
         if len(parts) >= 8:
             cmd = parts[0].replace("\x60", "").strip()
             syntax = parts[1].replace("\x60", "").strip()
@@ -152,7 +208,7 @@ def load_wiki_cache_md(cache_path: Path | None = None) -> dict[str, dict[str, An
                 if cmd.lower() in candidate_sig.lower():
                     syntax = candidate_sig
             url = f"https://community.bistudio.com/wiki/{cmd}"
-            estado = "VERIFICADO"
+            estado = "SIN_REPLICA"
             consultado = ""
             fuente = "wiki-cache.md"
         else:
@@ -208,17 +264,7 @@ def get_db_resolution_level(
     db_path: str | Path | None = None,
     data_dir: Path | None = None,
 ) -> tuple[int, str, Path | None]:
-    """Determina el nivel de resolución agnóstica de 4 niveles para la base de datos SQLite.
-
-    Retorna una tupla: (nivel, etiqueta, path_resuelto).
-    Niveles:
-      - Nivel 0: DB explícita vía argumento (db_path o .db en data_dir).
-      - Nivel 1: Variable de entorno SQF_WIKI_DB_PATH.
-      - Nivel 2: Ruta local './arma3_wiki.db' (CWD, script dir o raíz plugin) o estándar de usuario
-                 'Path.home() / .a3ref / arma3_wiki.db' (Windows y Linux).
-      - Nivel 3: Fallback de contenedor Claude AI (~claude/a3ref_cache/arma3_wiki.db).
-      - Nivel 4: Modo degradado SIN_REPLICA (sin base SQLite disponible).
-    """
+    """Determina el nivel de resolución agnóstica de 4 niveles para la base de datos SQLite."""
     if db_path:
         p = Path(db_path).expanduser()
         if p.is_file():
@@ -241,8 +287,7 @@ def get_db_resolution_level(
         if p.is_file():
             return (1, "SQF_WIKI_DB_PATH", p)
 
-    # Nivel 2:
-    # 2.a) Ruta local ./arma3_wiki.db en CWD, carpeta del script o raíz del paquete
+    # Nivel 2: Ruta local ./arma3_wiki.db o estándar de usuario ~/.a3ref/arma3_wiki.db
     local_candidates = [
         Path.cwd() / "arma3_wiki.db",
         _SCRIPT_DIR / "arma3_wiki.db",
@@ -252,16 +297,17 @@ def get_db_resolution_level(
         if cand.is_file():
             return (2, "LOCAL_DB", cand)
 
-    # 2.b) Estándar de usuario: Path.home() / .a3ref / arma3_wiki.db (Windows y Linux)
     default_user_db = Path.home() / ".a3ref" / "arma3_wiki.db"
     if default_user_db.is_file():
         return (2, "USER_HOME_DB", default_user_db)
 
-    # Nivel 3: Fallback de contenedor Claude AI
-    # Construcción dinámica sin literales prohibidos para cumplir test_no_absolute_paths
+    # Nivel 3: Caché de contenedor (A3REF_CACHE_DIR / CLAUDE_A3REF_CACHE / ruta convencional)
+    container_env = os.environ.get("A3REF_CACHE_DIR")
     claude_fallback_env = os.environ.get("CLAUDE_A3REF_CACHE")
     if claude_fallback_env:
         claude_db = Path(claude_fallback_env).expanduser()
+    elif container_env:
+        claude_db = Path(container_env).expanduser() / "arma3_wiki.db"
     else:
         claude_db = Path(os.sep + "home") / "claude" / "a3ref_cache" / "arma3_wiki.db"
     if claude_db.is_file():
@@ -292,28 +338,26 @@ def is_degraded_mode(data_dir: Path | None = None, db_path: Path | None = None) 
 
 
 def _get_db_connection(db_file: Path) -> sqlite3.Connection:
-    key = str(db_file.resolve())
+    resolved = db_file.resolve()
+    key = str(resolved)
     conn = _db_connections.get(key)
     if conn is None:
-        conn = sqlite3.connect(str(db_file))
+        uri_base = resolved.as_uri()
+        ro_uri = f"{uri_base}?mode=ro"
+        try:
+            conn = sqlite3.connect(ro_uri, uri=True)
+        except sqlite3.OperationalError:
+            conn = sqlite3.connect(f"{uri_base}?mode=ro&immutable=1", uri=True)
         conn.row_factory = sqlite3.Row
         _db_connections[key] = conn
     return conn
 
 
 def resolve_wiki_root(override_path: str | Path | None = None) -> Path:
-    """Resuelve la ruta a los datos de la wiki por jerarquía estricta (D6):
-
-    1. override_path explícito si se provee.
-    2. Variable de entorno SQF_WIKI_DATA_PATH o A3REF_WIKI_PATH si está definida y es
-       un directorio de datos válido (contiene syntax.json o commands.json). Si no es
-       un directorio válido, se descarta para evitar romper el wiki en silencio y se
-       continúa con la precedencia normal (candidatos -> fallback).
-    3. Ruta local por defecto (DEFAULT_WIKI_PATH descubierta dinámicamente).
-    """
+    """Resuelve la ruta a los datos de la wiki por jerarquía estricta (D6)."""
     if override_path:
         return Path(override_path).expanduser()
-    for env_var in ("SQF_WIKI_DATA_PATH", "A3REF_WIKI_PATH"):
+    for env_var in _DATA_ENV_VARS:
         env_val = os.environ.get(env_var)
         if env_val:
             p_env = Path(env_val).expanduser()
@@ -331,8 +375,8 @@ def get_data_git_sha(data_dir: Path | None = None, db_path: Path | None = None) 
             row = conn.execute("SELECT value FROM meta WHERE key = 'dataset_git_sha'").fetchone()
             if row and row["value"]:
                 return str(row["value"])
-        except Exception:
-            pass
+        except sqlite3.Error as exc:
+            _warn(f"No se pudo leer dataset_git_sha desde '{db}': {exc}")
 
     target_dir = resolve_wiki_root(data_dir)
     if not target_dir.exists():
@@ -349,8 +393,8 @@ def get_data_git_sha(data_dir: Path | None = None, db_path: Path | None = None) 
         )
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        pass
+    except (subprocess.SubprocessError, OSError) as exc:
+        _warn(f"No se pudo obtener commit Git en '{target_dir}': {exc}")
     return "NO_VERIFICADO"
 
 
@@ -363,8 +407,8 @@ def get_dataset_updated_timestamp(data_dir: Path | None = None, db_path: Path | 
             row = conn.execute("SELECT value FROM meta WHERE key = 'dataset_updated'").fetchone()
             if row and row["value"]:
                 return str(row["value"])
-        except Exception:
-            pass
+        except sqlite3.Error as exc:
+            _warn(f"No se pudo leer dataset_updated desde '{db}': {exc}")
 
     syn = load_syntax(data_dir)
     if syn and "updated" in syn:
@@ -381,8 +425,8 @@ def get_dataset_sha(data_dir: Path | None = None, db_path: Path | None = None) -
             row = conn.execute("SELECT value FROM meta WHERE key = 'dataset_sha'").fetchone()
             if row and row["value"]:
                 return str(row["value"])
-        except Exception:
-            pass
+        except sqlite3.Error as exc:
+            _warn(f"No se pudo leer dataset_sha desde '{db}': {exc}")
     return "NO_VERIFICADO"
 
 
@@ -401,7 +445,7 @@ def load_syntax(data_dir: Path | None = None) -> dict[str, Any]:
     if not target.exists():
         _syntax_caches[key] = {}
         return {}
-    with open(target, "r", encoding="utf-8") as f:
+    with open(target, encoding="utf-8") as f:
         data = json.load(f)
     _syntax_caches[key] = data
     return data
@@ -419,7 +463,7 @@ def load_index(data_dir: Path | None = None) -> dict[str, Any]:
         _index_caches[key] = {}
         _index_by_lower_caches[key] = {}
         return {}
-    with open(target, "r", encoding="utf-8") as f:
+    with open(target, encoding="utf-8") as f:
         data = json.load(f)
     by_lower: dict[str, list[dict[str, Any]]] = {}
     items = data.get("items", []) if isinstance(data, dict) else data
@@ -443,7 +487,7 @@ def _ensure_commands_loaded(data_dir: Path | None = None) -> dict[str, dict[str,
     if not target.exists():
         _commands_caches[key] = cmd_map
         return cmd_map
-    with open(target, "r", encoding="utf-8") as f:
+    with open(target, encoding="utf-8") as f:
         raw = json.load(f)
     items = raw.get("items", []) if isinstance(raw, dict) else raw
     for it in items:
@@ -476,7 +520,7 @@ def _ensure_functions_loaded(data_dir: Path | None = None) -> dict[str, dict[str
     if not target.exists():
         _functions_caches[key] = fn_map
         return fn_map
-    with open(target, "r", encoding="utf-8") as f:
+    with open(target, encoding="utf-8") as f:
         raw = json.load(f)
     items = raw.get("items", []) if isinstance(raw, dict) else raw
     for it in items:
@@ -503,12 +547,14 @@ def _db_lookup_syntax_symbol(db_path: Path, token: str) -> dict[str, Any] | None
     conn = _get_db_connection(db_path)
     cur = conn.cursor()
 
-    sym_row = cur.execute(
-        "SELECT key, kind, name, forms_json, status, syntax_json, operator, replaced_by_json FROM symbols WHERE key = ?",
+    sym_rows = cur.execute(
+        "SELECT key, kind, name, forms_json, status, syntax_json, operator, replaced_by_json "
+        "FROM symbols WHERE key = ? ORDER BY CASE kind WHEN 'command' THEN 0 WHEN 'function' THEN 1 ELSE 2 END",
         (t_lower,),
-    ).fetchone()
-    if not sym_row:
+    ).fetchall()
+    if not sym_rows:
         return None
+    sym_row = sym_rows[0]
 
     syn_kind = sym_row["kind"]
     syn_name = sym_row["name"]
@@ -580,31 +626,28 @@ def lookup_syntax_symbol(
     data_dir: Path | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Resolución en dos pasos con desempate por tipo (command > topic, function > topic) y URL oficial (D5).
-
-    Soporta resolución en base SQLite (Niveles 0-3), dataset JSON o modo degradado SIN_REPLICA (Nivel 4).
-    Retorna un diccionario con canonical_name, status, version, replaced_by, url y type,
-    o None si el símbolo no existe como comando o función oficial.
-    """
+    """Resolución en dos pasos con desempate por tipo (command > topic, function > topic) y URL oficial (D5)."""
     if not token or not token.strip():
         return None
 
     db = resolve_wiki_db(db_path, data_dir)
     if db:
         try:
-            res = _db_lookup_syntax_symbol(db, token)
-            if res is not None:
-                return res
-        except Exception:
-            pass
+            # Si la DB se consultó con éxito y no existe el símbolo, devolver None sin contaminar desde wiki-cache.md
+            return _db_lookup_syntax_symbol(db, token)
+        except (sqlite3.Error, json.JSONDecodeError, KeyError, OSError) as exc:
+            _warn(f"Fallo consultando símbolo '{token}' en SQLite '{db}': {exc}")
 
     t_lower = token.strip().lower()
 
     # Paso 1: Comprobar presencia en syntax.json
-    syn = load_syntax(data_dir)
+    try:
+        syn = load_syntax(data_dir)
+    except (OSError, json.JSONDecodeError) as exc:
+        _warn(f"Fallo leyendo syntax.json: {exc}")
+        syn = {}
     if not syn:
         if data_dir is not None:
-            # Si se especificó explícitamente data_dir y no hay datos, respetar contención
             return None
 
         # Nivel 4: Modo degradado SIN_REPLICA consultando references/wiki-cache.md
@@ -619,7 +662,7 @@ def lookup_syntax_symbol(
                 "url": hit["url"],
                 "type": "command",
                 "mode": "SIN_REPLICA",
-                "verification_status": hit.get("verification_status", "VERIFICADO"),
+                "verification_status": hit.get("verification_status", "SIN_REPLICA"),
             }
         return None
 
@@ -643,7 +686,6 @@ def lookup_syntax_symbol(
             if str(it.get("name", "")).lower() == t_lower:
                 candidates.append(it)
 
-    # Desempate priorizando type matching
     chosen = None
     if syn_cmd:
         for c in candidates:
@@ -661,7 +703,8 @@ def lookup_syntax_symbol(
                 chosen = c
                 break
 
-    canonical_name = chosen.get("name") if chosen else syn_data.get("name", token.strip())
+    raw_canonical = chosen.get("name") if chosen else syn_data.get("name", token.strip())
+    canonical_name = raw_canonical if isinstance(raw_canonical, str) and raw_canonical else token.strip()
     status = syn_data.get("status") or (chosen.get("status") if chosen else "ok")
     replaced_by = syn_data.get("replaced_by") or (chosen.get("replaced_by") if chosen else None)
     version = (chosen.get("arma3_since") or chosen.get("since")) if chosen else None
@@ -724,21 +767,20 @@ def get_command(
                 enriched["locality"] = locality
                 return enriched
             return None
-        except Exception:
-            pass
+        except (sqlite3.Error, json.JSONDecodeError, KeyError, OSError) as exc:
+            _warn(f"Fallo consultando comando '{name}' en SQLite '{db}': {exc}")
 
     cache = _ensure_commands_loaded(data_dir)
     hit = cache.get(name.strip().lower())
     if hit:
-        return hit
+        return copy.deepcopy(hit)
 
-    # Si se especificó explícitamente data_dir y no se encontró, respetar aislamiento
     if data_dir is not None:
         return None
 
-    # Nivel 4: Modo degradado SIN_REPLICA sobre references/wiki-cache.md
     wcache = load_wiki_cache_md()
-    return wcache.get(name.strip().lower())
+    fallback_hit = wcache.get(name.strip().lower())
+    return copy.deepcopy(fallback_hit) if fallback_hit else None
 
 
 def get_function(
@@ -771,11 +813,12 @@ def get_function(
                 enriched["url"] = url
                 return enriched
             return None
-        except Exception:
-            pass
+        except (sqlite3.Error, json.JSONDecodeError, KeyError, OSError) as exc:
+            _warn(f"Fallo consultando función '{name}' en SQLite '{db}': {exc}")
 
     cache = _ensure_functions_loaded(data_dir)
-    return cache.get(name.strip().lower())
+    hit = cache.get(name.strip().lower())
+    return copy.deepcopy(hit) if hit else None
 
 
 def get_topic(
@@ -799,15 +842,15 @@ def get_topic(
             if row and row["doc_json"]:
                 return json.loads(row["doc_json"])
             return None
-        except Exception:
-            pass
+        except (sqlite3.Error, json.JSONDecodeError, KeyError, OSError) as exc:
+            _warn(f"Fallo consultando tópico '{title}' en SQLite '{db}': {exc}")
 
     root = resolve_wiki_root(data_dir)
     target = root / "topics.json"
     if not target.exists():
         return None
     target_low = title.strip().lower()
-    with open(target, "r", encoding="utf-8") as f:
+    with open(target, encoding="utf-8") as f:
         raw = json.load(f)
     items = raw.get("items", []) if isinstance(raw, dict) else raw
     match = None
@@ -825,7 +868,7 @@ def search_wiki(
     db_path: Path | None = None,
     limit: int = 25,
 ) -> list[dict[str, Any]]:
-    """Búsqueda de texto completo sobre SQLite FTS5 (con fallback LIKE y SIN_REPLICA)."""
+    """Búsqueda de texto completo sobre SQLite FTS5 (con fallback LIKE escapado y SIN_REPLICA)."""
     if not query or not query.strip():
         return []
 
@@ -858,15 +901,17 @@ def search_wiki(
                                 "summary": r["summary"],
                                 "description": r["description"][:120] if r["description"] else "",
                             })
-                    except sqlite3.OperationalError:
+                    except sqlite3.OperationalError as exc:
+                        _warn(f"Consulta FTS5 falló en '{db}', usando fallback LIKE: {exc}")
                         fts_enabled = False
 
             if not fts_enabled or not results:
-                pattern = f"%{query_text}%"
+                pattern = f"%{_escape_like(query_text)}%"
                 cmd_limit = max(1, (limit * 3) // 5)
                 fn_limit = max(1, limit - cmd_limit)
                 for r in cur.execute(
-                    "SELECT name, title, description FROM commands WHERE name LIKE ? OR title LIKE ? OR description LIKE ? LIMIT ?",
+                    "SELECT name, title, description FROM commands "
+                    "WHERE name LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' LIMIT ?",
                     (pattern, pattern, pattern, cmd_limit),
                 ).fetchall():
                     results.append({
@@ -877,7 +922,8 @@ def search_wiki(
                         "description": r["description"][:120] if r["description"] else "",
                     })
                 for r in cur.execute(
-                    "SELECT name, title, description FROM functions WHERE name LIKE ? OR title LIKE ? OR description LIKE ? LIMIT ?",
+                    "SELECT name, title, description FROM functions "
+                    "WHERE name LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' LIMIT ?",
                     (pattern, pattern, pattern, fn_limit),
                 ).fetchall():
                     results.append({
@@ -888,8 +934,8 @@ def search_wiki(
                         "description": r["description"][:120] if r["description"] else "",
                     })
             return results[:limit]
-        except Exception:
-            pass
+        except (sqlite3.Error, KeyError, OSError) as exc:
+            _warn(f"Fallo ejecutando búsqueda '{query_text}' en SQLite '{db}': {exc}")
 
     if data_dir is not None:
         return []
@@ -913,17 +959,17 @@ def search_wiki(
     return []
 
 
-def update_wiki(data_dir: Path | None = None) -> tuple[bool, str]:
-    """Sincronización git pull secuencial con timeout de 30s, verificación de repositorio limpio
+def update_wiki(data_dir: Path | None = None, include_parent: bool = False) -> tuple[bool, str]:
+    """Sincronización git pull con timeout de 30s, verificación de repositorio limpio y captura explícita.
 
-    y captura explícita de excepciones (D4). Orden estricto: primero data_dir y luego raíz.
+    Por defecto sincroniza únicamente `root`; `include_parent=True` permite sincronizar también `root.parent`.
     """
     root = resolve_wiki_root(data_dir)
     if not root.exists():
         return False, f"NO_VERIFICADO: Directorio de datos no existe: {root}"
 
-    repos_to_sync = [root, root.parent]
-    messages = []
+    repos_to_sync = [root, root.parent] if include_parent else [root]
+    messages: list[str] = []
     for r in repos_to_sync:
         git_dir = r / ".git"
         if not git_dir.exists() and not (r.parent / ".git").exists():
@@ -963,10 +1009,7 @@ def update_wiki(data_dir: Path | None = None) -> tuple[bool, str]:
 
 
 def format_synthetic(info: dict[str, Any]) -> str:
-    """Genera un formateo sintético de salida (< 200 tokens) para comandos, funciones o tópicos.
-
-    Incluye: firma/sintaxis, argumentos y localidad AL/AG/EL/EG, retorno, versión y resumen.
-    """
+    """Genera un formateo sintético de salida (< 200 tokens) para comandos, funciones o tópicos."""
     item_type = info.get("type", "command")
     name = info.get("canonical_name") or info.get("name") or info.get("title", "Desconocido")
     mode_str = f" [{info['mode']}]" if "mode" in info else ""
@@ -1132,7 +1175,7 @@ def _report_not_found(
         print(normal_msg, file=sys.stderr)
 
 
-def main(argv: list[str] | None = None):
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Lector autónomo de la base de conocimiento BIKI (a3ref)")
     parser.add_argument("--command", type=str, default=None, help="Consultar información de un comando")
     parser.add_argument("--function", type=str, default=None, help="Consultar información de una función")
@@ -1142,6 +1185,7 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--wiki-path", type=str, default=None, help="Ruta personalizada a la carpeta data")
     parser.add_argument("--db-path", type=str, default=None, help="Ruta a la base de datos SQLite arma3_wiki.db")
     parser.add_argument("--update-wiki", "--update", action="store_true", help="Actualizar repositorios git")
+    parser.add_argument("--include-parent", action="store_true", help="Con --update-wiki, incluir repositorio padre")
     parser.add_argument("--sha", action="store_true", help="Mostrar commit SHA de la réplica data")
     parser.add_argument("--dataset-sha", action="store_true", help="Mostrar hash SHA256 del dataset")
     parser.add_argument(
@@ -1163,7 +1207,7 @@ def main(argv: list[str] | None = None):
         sys.exit(0)
 
     if args.update_wiki:
-        ok, msg = update_wiki(data_path)
+        ok, msg = update_wiki(data_path, include_parent=args.include_parent)
         if ok:
             print(msg)
             sys.exit(0)
@@ -1243,7 +1287,9 @@ def main(argv: list[str] | None = None):
                 print(json.dumps(info, indent=2, ensure_ascii=False))
             else:
                 cname = info.get("canonical_name")
-                enriched = get_command(cname, data_path, db_path=db_path) or get_function(cname, data_path, db_path=db_path)
+                enriched = None
+                if isinstance(cname, str) and cname:
+                    enriched = get_command(cname, data_path, db_path=db_path) or get_function(cname, data_path, db_path=db_path)
                 to_format = dict(enriched) if enriched else dict(info)
                 to_format.update({k: v for k, v in info.items() if v is not None})
                 print(format_synthetic(to_format))
@@ -1258,7 +1304,9 @@ def main(argv: list[str] | None = None):
             sys.exit(1)
 
     parser.print_help()
+    sys.exit(2)
 
 
 if __name__ == "__main__":
     main()
+

@@ -393,3 +393,129 @@ def test_run_lint_integration_mixed_and_config_only(
     assert "(CfgRemoteExec)" in out_mixed
     assert "bloqueantes=1" in out_mixed
     assert "| 9. Verificación de Comandos en Wiki / Biki |" in out_mixed
+
+
+def test_recursive_include_and_cycle_guard(tmp_path: Path) -> None:
+    """#include resuelve CfgRemoteExec en .hpp anidados y corta ciclos sin RecursionError."""
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    desc = tmp_path / "description.ext"
+    remote_hpp = cfg_dir / "remote.hpp"
+    desc.write_text('#include "cfg\\remote.hpp"\n', encoding="utf-8")
+    remote_hpp.write_text(
+        '#include "..\\description.ext"\n'
+        "class CfgRemoteExec {\n"
+        "    class Functions { mode = 2; };\n"
+        "};\n",
+        encoding="utf-8",
+    )
+
+    findings = audit_config_file(desc, project_root=tmp_path)
+    assert any(f.severity == "BLOQUEANTE" and f.discipline == "CfgRemoteExec" for f in findings)
+
+
+def test_commands_class_missing_mode_and_remote_exec_without_brackets(tmp_path: Path) -> None:
+    """Detecta class Commands {} sin mode explícito y remoteExec 'cmd' sin corchetes."""
+    (tmp_path / "init.sqf").write_text('"TAG_x" remoteExec "hint";\n', encoding="utf-8")
+    desc = tmp_path / "description.ext"
+    desc.write_text(
+        "class CfgRemoteExec {\n"
+        "    class Functions { mode = 1; };\n"
+        "    class Commands {};\n"
+        "};\n",
+        encoding="utf-8",
+    )
+
+    findings = audit_config_file(desc, project_root=tmp_path)
+    assert any(
+        f.severity == "BLOQUEANTE" and f.discipline == "CfgRemoteExec"
+        for f in findings
+    )
+
+
+def test_description_ext_utf16_le_bom(tmp_path: Path) -> None:
+    """description.ext codificado en UTF-16 LE con BOM se decodifica y audita correctamente."""
+    desc = tmp_path / "description.ext"
+    content = 'class CfgRemoteExec { class Functions { mode = 2; }; };\n'
+    desc.write_bytes(b"\xff\xfe" + content.encode("utf-16-le"))
+
+    findings = audit_config_file(desc, project_root=tmp_path)
+    assert any(f.severity == "BLOQUEANTE" and f.discipline == "CfgRemoteExec" for f in findings)
+
+
+def test_virtual_mod_paths_not_flagged(tmp_path: Path) -> None:
+    """Rutas virtuales de mods (\\z\\ace\\, \\x\\cba\\, \\rhsusf\\) no generan falsos positivos."""
+    desc = tmp_path / "description.ext"
+    desc.write_text(
+        'loadScreen = "\\z\\ace\\addons\\ui\\icon.paa";\n'
+        'overviewPicture = "\\x\\cba\\addons\\main\\logo.paa";\n'
+        'pictureLogo = "\\rhsusf\\addons\\ui\\pic.paa";\n',
+        encoding="utf-8",
+    )
+    assert audit_config_file(desc, project_root=tmp_path) == []
+
+
+def test_cfgfunctions_nested_relative_file(tmp_path: Path) -> None:
+    """CfgFunctions resuelve file en función relativo al file de su categoría padre."""
+    fn_dir = tmp_path / "fn"
+    fn_dir.mkdir()
+    (fn_dir / "custom_init.sqf").write_text("private _ok = true;\n", encoding="utf-8")
+    desc = tmp_path / "description.ext"
+    desc.write_text(
+        "class CfgFunctions {\n"
+        "    class TAG {\n"
+        "        class Core {\n"
+        '            file = "fn";\n'
+        '            class Init { file = "custom_init.sqf"; };\n'
+        "        };\n"
+        "    };\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    assert audit_config_file(desc, project_root=tmp_path) == []
+
+
+def test_unreadable_config_and_ogg_emit_no_verificado(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Archivos de configuración u .ogg ilegibles reportan NO_VERIFICADO en lugar de []."""
+    import sqf_models
+
+    desc = tmp_path / "description.ext"
+    desc.write_text("class CfgMusic {};\n", encoding="utf-8")
+
+    monkeypatch.setattr(sqf_models, "read_text_robust", lambda _p: ("", "Permission denied"))
+    cfg_findings = audit_config_file(desc, project_root=tmp_path)
+    assert any(f.severity == "NO_VERIFICADO" for f in cfg_findings)
+
+    monkeypatch.undo()
+    music_dir = tmp_path / "Music"
+    music_dir.mkdir()
+    ogg = music_dir / "track.ogg"
+    ogg.write_bytes(b"OggS" + b"\x00" * 40 + b"\x01vorbis")
+    desc.write_text(
+        'class CfgMusic { class T { sound[] = {"Music\\track.ogg", 1, 1.0}; }; };\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sqf_models, "_check_ogg_vorbis_header", lambda _p: "unreadable")
+    ogg_findings = audit_config_file(desc, project_root=tmp_path)
+    assert any(f.severity == "NO_VERIFICADO" and f.discipline == "Audio" for f in ogg_findings)
+
+
+def test_run_lint_pbo_only_config_exits_10_with_real_reason(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """run_lint sobre config en proyecto empaquetado (PBO) devuelve 10 sin culpar falsamente al linter."""
+    (tmp_path / "mission.pbo").write_bytes(b"PBO")
+    desc = tmp_path / "description.ext"
+    desc.write_text(
+        'class CfgMusic { class T { sound[] = {"Music\\missing.ogg", 1, 1.0}; }; };\n',
+        encoding="utf-8",
+    )
+    rc = run_lint(target=str(desc))
+    out = capsys.readouterr().out
+    assert rc == 10
+    assert "NO_VERIFICADO" in out or "NO VERIFICADO" in out
+    assert "el linter no está disponible" not in out.lower()

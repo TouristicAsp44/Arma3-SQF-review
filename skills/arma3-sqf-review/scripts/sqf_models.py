@@ -140,6 +140,44 @@ def _extract_declared_string_vars(code_no_comments: str) -> set[str]:
     return declared
 
 
+def read_text_robust(path: str | Path) -> tuple[str, str | None]:
+    """Lee un archivo de texto SQF/config con detección de codificación y BOM.
+
+    Soporta UTF-8 (con y sin BOM), UTF-16 LE/BE (con BOM) y Windows-1252.
+    Retorna (contenido_texto, mensaje_error).
+    """
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as e:
+        return "", f"Error de E/S al leer archivo: {e}"
+
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig"), None
+        except UnicodeDecodeError as e:
+            return "", f"BOM UTF-8 presente pero fallo de decodificación: {e}"
+    if raw.startswith(b"\xff\xfe"):
+        try:
+            return raw.decode("utf-16-le"), None
+        except UnicodeDecodeError as e:
+            return "", f"BOM UTF-16 LE presente pero fallo de decodificación: {e}"
+    if raw.startswith(b"\xfe\xff"):
+        try:
+            return raw.decode("utf-16-be"), None
+        except UnicodeDecodeError as e:
+            return "", f"BOM UTF-16 BE presente pero fallo de decodificación: {e}"
+
+    try:
+        return raw.decode("utf-8"), None
+    except UnicodeDecodeError:
+        pass
+
+    try:
+        return raw.decode("windows-1252"), None
+    except UnicodeDecodeError as e:
+        return "", f"Codificación no soportada: {e}"
+
+
 def evaluate_token_scope(token: str, source_code: str) -> ScopeStatus:
     """Determina si un token aparece asignado/declarado como variable local, distinguiendo posición de comando."""
     if not source_code.strip():
@@ -151,23 +189,55 @@ def evaluate_token_scope(token: str, source_code: str) -> ScopeStatus:
     has_string_decl = token.lower() in declared_string_vars
 
     clean_code = strip_comments_and_strings(source_code)
-    assign_pattern = rf"\b(?:private\s+)?{re.escape(token)}\s*=(?!=)"
-    private_ident_pattern = rf"\bprivate\s+{re.escape(token)}\b"
+    escaped = re.escape(token)
+    if token.startswith("_"):
+        assign_pattern = rf"\b(?:private\s+)?{escaped}\s*=(?!=)"
+    else:
+        # Las variables sin prefijo '_' son globales en SQF salvo declaración explícita `private`
+        assign_pattern = rf"\bprivate\s+{escaped}\s*=(?!=)"
+    private_ident_pattern = rf"\bprivate\s+{escaped}\b"
 
-    has_assign = bool(re.search(assign_pattern, clean_code))
-    has_private_ident = bool(re.search(private_ident_pattern, clean_code))
+    has_assign = bool(re.search(assign_pattern, clean_code, re.IGNORECASE))
+    has_private_ident = bool(re.search(private_ident_pattern, clean_code, re.IGNORECASE))
     is_local_declared = has_string_decl or has_assign or has_private_ident
 
     if not is_local_declared:
         return ScopeStatus.NOT_LOCAL
 
-    # Posición de comando: precedida de inicio de línea, ;, { o }, y no seguida de =
-    command_pos_pattern = rf"(?:^|[;{{}}])\s*\b{re.escape(token)}\b(?!\s*=(?!=))"
-    has_command_pos = bool(re.search(command_pos_pattern, clean_code, re.MULTILINE))
+    # Posición de comando: precedida de inicio de línea, ;, { o }, y no seguida de =, } u operador de valor
+    if token.startswith("_"):
+        command_pos_pattern = (
+            rf"(?:^|[;{{}}])\s*\b{escaped}\b"
+            r"(?!\s*(?:=(?!=)|\}|[+\-*/%]|==|!=|<=|>=|&&|\|\|))"
+        )
+    else:
+        command_pos_pattern = rf"(?:^|[;{{}}])\s*\b{escaped}\b" + r"(?!\s*(?:=(?!=)|\}))"
+    has_command_pos = bool(re.search(command_pos_pattern, clean_code, re.MULTILINE | re.IGNORECASE))
 
     if has_command_pos:
         return ScopeStatus.MIXED
     return ScopeStatus.LOCAL
+
+
+def _classify_biki_symbol(
+    cmd_name: str,
+    wiki_dir: Path | None,
+) -> tuple[Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO", "INFO"], str, str | None]:
+    """Consulta un símbolo en BIKI/a3ref y devuelve (severidad, disciplina, mensaje_o_None)."""
+    wiki_info = lookup_syntax_symbol(cmd_name, data_dir=wiki_dir)
+    if wiki_info is None:
+        return "BLOQUEANTE", "Sintaxis", None
+    canonical = wiki_info["canonical_name"]
+    if cmd_name != canonical:
+        return "BLOQUEANTE", "Sintaxis", f"Comando oficial '{canonical}' escrito con casing divergente '{cmd_name}'"
+    status = wiki_info.get("status", "ok")
+    if status == "broken":
+        return "BLOQUEANTE", "Biki", f"Comando oficial reportado como ROTO (broken) en el snapshot: {canonical}"
+    if status == "deprecated":
+        rep = ", ".join(wiki_info["replaced_by"]) if wiki_info.get("replaced_by") else "sin sustituto"
+        return "SUGERENCIA", "Biki", f"Comando oficial deprecado: {canonical} (reemplazado por: {rep}; ver {wiki_info['url']})"
+    ver = wiki_info.get("version", "versión no disponible en el snapshot")
+    return "INFO", "Biki", f"Comando oficial válido según Biki: {canonical} (desde v{ver}; ver {wiki_info['url']})"
 
 
 def parse_sqflint_output(
@@ -175,9 +245,20 @@ def parse_sqflint_output(
     stdout: str,
     source_code: str = "",
     file_sources: dict[str, str] | None = None,
+    wiki_path: str | Path | None = None,
 ) -> list[SQFFinding]:
     if rc == 2:
         raise ValueError(f"Error de uso de sqflint (rc=2): {stdout.strip()}")
+
+    if rc == 4 or "NO SE ENCONTRARON ARCHIVOS .sqf" in stdout:
+        return [SQFFinding(
+            severity="NO_VERIFICADO",
+            file="desconocido",
+            line=0,
+            description="No se encontraron archivos .sqf en el objetivo",
+            evidence=stdout.strip(),
+            discipline="Sintaxis",
+        )]
 
     if rc == 3 or "SQFLINT_NO_DISPONIBLE" in stdout:
         return [SQFFinding(
@@ -186,18 +267,33 @@ def parse_sqflint_output(
             line=0,
             description="Analizador estático no disponible en el host (SQFLINT_NO_DISPONIBLE)",
             evidence=stdout.strip(),
-            discipline="Sintaxis"
+            discipline="Sintaxis",
         )]
 
-    if "Excepción al ejecutar sqflint" in stdout or "TIMEOUT EXPIRED" in stdout:
+    if "TIMEOUT EXPIRED" in stdout:
         return [SQFFinding(
             severity="NO_VERIFICADO",
             file="desconocido",
             line=0,
             description="El linter fue bloqueado, no se pudo ejecutar o supero el tiempo limite",
             evidence=stdout.strip(),
-            discipline="Sistema"
+            discipline="Sistema",
         )]
+
+    pattern = re.compile(r'^(.*?):(\d+):\s*(error|warning):\s*(.*)$', re.IGNORECASE)
+    if "Excepción al ejecutar sqflint" in stdout and not any(
+        pattern.match(line_text.strip()) for line_text in stdout.splitlines()
+    ):
+        return [SQFFinding(
+            severity="NO_VERIFICADO",
+            file="desconocido",
+            line=0,
+            description="El linter fue bloqueado, no se pudo ejecutar o supero el tiempo limite",
+            evidence=stdout.strip(),
+            discipline="Sistema",
+        )]
+
+    wiki_dir = Path(wiki_path) if wiki_path is not None else None
 
     normalized_sources: dict[str, str] = {}
     abs_sources: dict[str, str] = {}
@@ -227,7 +323,6 @@ def parse_sqflint_output(
 
     findings: list[SQFFinding] = []
     seen: set[tuple[str, int, str]] = set()
-    pattern = re.compile(r'^(.*?):(\d+):\s*(error|warning):\s*(.*)$', re.IGNORECASE)
     for line_text in stdout.splitlines():
         match = pattern.match(line_text.strip())
         if match:
@@ -236,6 +331,18 @@ def parse_sqflint_output(
             if key in seen:
                 continue
             seen.add(key)
+
+            if "Excepción al ejecutar sqflint" in msg:
+                findings.append(SQFFinding(
+                    severity="NO_VERIFICADO",
+                    file=file_path,
+                    line=int(line_num),
+                    description=msg,
+                    evidence=line_text,
+                    discipline="Sistema",
+                ))
+                continue
+
             is_scope = bool(SCOPE_WARNING_RE.search(msg))
             cmd_match = re.search(r"<Variable\(([a-zA-Z0-9_]+)\)>", msg, re.IGNORECASE)
             cmd_name = cmd_match.group(1) if cmd_match is not None else ""
@@ -243,42 +350,35 @@ def parse_sqflint_output(
             # PRECEDENCIA DE ÁMBITO SOBRE TRATAMIENTO DE COMANDO (D2):
             # Si el mensaje es un aviso de ámbito, la severidad es BLOQUEANTE y la
             # disciplina es Scope, independientemente de si incluye marcas <Variable(...)>.
+            severity: Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO", "INFO"]
             if is_scope:
-                severity: Literal["BLOQUEANTE", "SUGERENCIA", "NO_VERIFICADO", "INFO"] = "BLOQUEANTE"
+                severity = "BLOQUEANTE"
                 discipline = "Scope"
             elif cmd_name:
                 effective_source = _resolve_source(file_path)
                 scope_status = evaluate_token_scope(cmd_name, effective_source)
-                if scope_status == ScopeStatus.LOCAL or scope_status == ScopeStatus.MIXED or scope_status == ScopeStatus.INDETERMINATE:
+                if scope_status in (ScopeStatus.LOCAL, ScopeStatus.MIXED):
                     severity = "BLOQUEANTE"
                     discipline = "Scope"
-                else:  # ScopeStatus.NOT_LOCAL
-                    wiki_info = lookup_syntax_symbol(cmd_name)
-                    if wiki_info is None:
-                        severity = "BLOQUEANTE"
-                        discipline = "Sintaxis"
+                elif scope_status == ScopeStatus.INDETERMINATE:
+                    sev_biki, disc_biki, msg_biki = _classify_biki_symbol(cmd_name, wiki_dir)
+                    if msg_biki is not None:
+                        severity = sev_biki
+                        discipline = disc_biki
+                        msg = msg_biki
                     else:
-                        canonical = wiki_info["canonical_name"]
-                        if cmd_name != canonical:
-                            severity = "BLOQUEANTE"
-                            discipline = "Sintaxis"
-                            msg = f"Comando oficial '{canonical}' escrito con casing divergente '{cmd_name}'"
-                        else:
-                            status = wiki_info.get("status", "ok")
-                            if status == "broken":
-                                severity = "BLOQUEANTE"
-                                discipline = "Biki"
-                                msg = f"Comando oficial reportado como ROTO (broken) en el snapshot: {canonical}"
-                            elif status == "deprecated":
-                                severity = "SUGERENCIA"
-                                discipline = "Biki"
-                                rep = ", ".join(wiki_info["replaced_by"]) if wiki_info.get("replaced_by") else "sin sustituto"
-                                msg = f"Comando oficial deprecado: {canonical} (reemplazado por: {rep}; ver {wiki_info['url']})"
-                            else:
-                                severity = "INFO"
-                                discipline = "Biki"
-                                ver = wiki_info.get("version", "versión no disponible en el snapshot")
-                                msg = f"Comando oficial válido según Biki: {canonical} (desde v{ver}; ver {wiki_info['url']})"
+                        severity = "NO_VERIFICADO"
+                        discipline = "Sintaxis"
+                        msg = (
+                            f"Símbolo '{cmd_name}' no verificable sin código fuente "
+                            "ni coincidencia en el snapshot BIKI"
+                        )
+                else:  # ScopeStatus.NOT_LOCAL
+                    sev_biki, disc_biki, msg_biki = _classify_biki_symbol(cmd_name, wiki_dir)
+                    severity = sev_biki
+                    discipline = disc_biki
+                    if msg_biki is not None:
+                        msg = msg_biki
             elif level.lower() == "error":
                 severity = "BLOQUEANTE"
                 discipline = "Sintaxis"
@@ -292,7 +392,7 @@ def parse_sqflint_output(
                 line=int(line_num),
                 description=msg,
                 evidence=line_text,
-                discipline=discipline
+                discipline=discipline,
             ))
 
     if not findings and rc not in (0, 1):
@@ -302,7 +402,7 @@ def parse_sqflint_output(
             line=0,
             description=f"Fallo del linter o rc desconocido (rc={rc})",
             evidence=stdout,
-            discipline="Sintaxis"
+            discipline="Sintaxis",
         ))
     elif not findings and rc == 1:
         findings.append(SQFFinding(
@@ -311,12 +411,12 @@ def parse_sqflint_output(
             line=0,
             description="Error de sintaxis o formato no reconocido del linter (rc=1)",
             evidence=stdout,
-            discipline="Sintaxis"
+            discipline="Sintaxis",
         ))
     return findings
 
 
-# Fuente de verdad de señales de escalado Micro -> Estándar (red/MP, rendimiento y ciclo de vida).
+# Fuente de verdad de señales de escalado Micro -> Estándar -> Completo (red/MP, rendimiento y ciclo de vida).
 # SKILL.md incluye únicamente una prelectura informativa en la sección "Triage de Modo".
 NETWORK_SIGNALS_RE = re.compile(
     r"\b(remoteExec|remoteExecCall|publicVariable|publicVariableServer|publicVariableClient"
@@ -341,11 +441,55 @@ LIFECYCLE_SIGNALS_RE = re.compile(
     re.IGNORECASE,
 )
 
+FULL_COMPLEXITY_SIGNALS_RE = re.compile(
+    r"\b(didJIP|isRemoteExecutedJIP|HeadlessClient|profileNamespace|saveProfileNamespace)\b",
+    re.IGNORECASE,
+)
+
+MICRO_MAX_LINES = 50
+
+
+def _normalize_files_inventory(files: dict[str, str] | list[Any]) -> list[tuple[str, str]]:
+    """Convierte un dict o lista de rutas en pares (ruta_str, contenido)."""
+    items: list[tuple[str, str]] = []
+    if isinstance(files, dict):
+        for fpath, raw in files.items():
+            items.append((str(fpath), raw))
+    else:
+        for f in files:
+            p = Path(f)
+            if p.is_file():
+                content, err = read_text_robust(p)
+                raw = content if err is None else ""
+            else:
+                raw = str(f)
+            items.append((str(f), raw))
+    return items
+
+
+def _count_distinct_modules(paths: list[str]) -> int:
+    """Cuenta subdirectorios de primer nivel distintos cuando hay múltiples archivos."""
+    if len(paths) < 3:
+        return 0
+    parents = [str(Path(p).resolve().parent) for p in paths]
+    try:
+        common = Path(os.path.commonpath(parents))
+    except ValueError:
+        return len(set(parents))
+    modules: set[str] = set()
+    for p_str in parents:
+        rel = Path(p_str).relative_to(common)
+        if rel != Path("."):
+            modules.add(rel.parts[0])
+    return len(modules)
+
 
 def check_escalation_needed(raw_code: str, current_mode: str) -> str:
     """Escala fuera de Micro si el codigo cumple CUALQUIER criterio de exclusion de SKILL.md."""
     if current_mode != "Micro":
         return current_mode
+    if len(raw_code.splitlines()) > MICRO_MAX_LINES:
+        return "Estándar"
     clean_code = strip_comments_and_strings(raw_code)
     if (NETWORK_SIGNALS_RE.search(clean_code)
             or PERFORMANCE_SIGNALS_RE.search(clean_code)
@@ -355,36 +499,41 @@ def check_escalation_needed(raw_code: str, current_mode: str) -> str:
 
 
 def check_escalation_needed_for_files(files: dict[str, str] | list[Any], current_mode: str) -> str:
-    """Escala fuera de Micro si el codigo cumple CUALQUIER criterio de exclusion de SKILL.md.
+    """Escala entre Micro, Estándar y Completo según los umbrales de SKILL.md.
 
     Un inventario VACIO no es un archivo limpio: no es 'Micro', es 'no se puede decidir'.
     Se lanza ValueError para que la capa de arriba lo trate como NO VERIFICADO y no
     como un veredicto. Un modo concedido por defecto sobre nada es un verde por omision.
     """
-    if current_mode != "Micro":
-        return current_mode
     if not files:
         raise ValueError(
             "Inventario vacio: no se encontraron archivos .sqf. No se puede decidir el modo "
             "sobre cero archivos; un inventario vacio NO es 'Micro'. Revisa la ruta de --root "
             "o indica los archivos concretos."
         )
-    if len(files) > 1:
+    if current_mode == "Completo":
+        return "Completo"
+
+    items = _normalize_files_inventory(files)
+    file_count = len(items)
+    distinct_modules = _count_distinct_modules([p for p, _ in items])
+
+    if file_count >= 4 or distinct_modules >= 3:
+        return "Completo"
+    if file_count >= 2:
+        for _, raw in items:
+            if FULL_COMPLEXITY_SIGNALS_RE.search(strip_comments_and_strings(raw)):
+                return "Completo"
+
+    if current_mode != "Micro":
+        return current_mode
+    if file_count > 1:
         return "Estándar"
-    if isinstance(files, dict):
-        for fpath, raw in files.items():
-            if LIFECYCLE_SIGNALS_RE.search(Path(fpath).name):
-                return "Estándar"
-            if check_escalation_needed(raw, current_mode) != "Micro":
-                return "Estándar"
-    else:
-        for f in files:
-            p = Path(f)
-            if LIFECYCLE_SIGNALS_RE.search(p.name):
-                return "Estándar"
-            raw = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else str(f)
-            if check_escalation_needed(raw, current_mode) != "Micro":
-                return "Estándar"
+    for fpath, raw in items:
+        if LIFECYCLE_SIGNALS_RE.search(Path(fpath).name):
+            return "Estándar"
+        if check_escalation_needed(raw, current_mode) != "Micro":
+            return "Estándar"
     return current_mode
 
 
@@ -392,23 +541,33 @@ def determine_escalation_reason(files: dict[str, str] | list[Any], mode: str) ->
     """Determina la causa exacta del escalado o de la permanencia en Micro."""
     if not files:
         return "Sin archivos .sqf detectados en la raíz analizada"
-    file_names = (
-        [Path(k).name for k in files.keys()]
-        if isinstance(files, dict)
-        else [Path(f).name for f in files]
-    )
-    if len(files) > 1:
+    items = _normalize_files_inventory(files)
+    paths = [p for p, _ in items]
+    file_names = [Path(p).name for p in paths]
+
+    if mode == "Completo":
+        reasons: list[str] = []
+        if len(items) >= 4:
+            reasons.append(f"{len(items)} archivos (>= 4)")
+        modules = _count_distinct_modules(paths)
+        if modules >= 3:
+            reasons.append(f"{modules} módulos (>= 3)")
+        if len(items) >= 2 and any(
+            FULL_COMPLEXITY_SIGNALS_RE.search(strip_comments_and_strings(raw)) for _, raw in items
+        ):
+            reasons.append("señales de JIP / HC / persistencia")
+        if reasons:
+            return "Escalado a Completo: " + "; ".join(reasons)
+
+    if len(items) > 1:
         if any(name.lower() in {"description.ext", "config.cpp"} for name in file_names):
             return "Scripts de ciclo de vida / configuración detectados"
-        return f"Proyecto multi-archivo ({len(files)} archivos .sqf)"
+        return f"Proyecto multi-archivo ({len(items)} archivos .sqf)"
 
-    file_name = file_names[0] if file_names else ""
-    code = ""
-    if isinstance(files, dict) and files:
-        code = next(iter(files.values()))
-    elif isinstance(files, list) and files:
-        p = Path(files[0])
-        code = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else str(files[0])
+    file_name, code = items[0]
+    file_name = Path(file_name).name
+    if len(code.splitlines()) > MICRO_MAX_LINES:
+        return f"Archivo supera el umbral de {MICRO_MAX_LINES} líneas ({len(code.splitlines())} líneas)"
 
     clean = strip_comments_and_strings(code)
     if NETWORK_SIGNALS_RE.search(clean):
@@ -421,6 +580,7 @@ def determine_escalation_reason(files: dict[str, str] | list[Any], mode: str) ->
     if mode == "Micro":
         return "Archivo único autocontenido sin señales de red ni scheduler"
     return "Configuración manual o modo previo preservado"
+
 
 
 def format_findings_report(findings: list[SQFFinding], item_9_status: str | None = None) -> str:
@@ -461,21 +621,44 @@ def summarize_escalation(mode: str, reason: str = "") -> str:
 # ==============================================================================
 
 _CONFIG_FILENAMES = frozenset({"description.ext", "config.cpp"})
-_CONFIG_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache"})
+_CONFIG_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", "venv"})
+_MAX_INCLUDE_DEPTH = 8
+_VIRTUAL_MOD_PREFIXES = (
+    "a3/",
+    "/a3/",
+    "ca/",
+    "/ca/",
+    "z/",
+    "/z/",
+    "x/",
+    "/x/",
+    "rhsusf/",
+    "/rhsusf/",
+    "rhsafrf/",
+    "/rhsafrf/",
+    "cup/",
+    "/cup/",
+    "ace/",
+    "/ace/",
+    "cba/",
+    "/cba/",
+)
 _SOUND_ARRAY_RE = re.compile(r"\bsound\s*\[\s*\]\s*=\s*\{([^}]*)\}", re.IGNORECASE | re.DOTALL)
 _SINGLE_PATH_PROP_RE = re.compile(
     r'\b(file|loadScreen|overviewPicture|picture\w*)\s*=\s*"([^"]*)"',
     re.IGNORECASE,
 )
-_INCLUDE_DIRECTIVE_RE = re.compile(r'^\s*#include\s+"([^"]+)"', re.MULTILINE | re.IGNORECASE)
+_INCLUDE_DIRECTIVE_RE = re.compile(r'^\s*#include\s+(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE | re.IGNORECASE)
 _DB_SPACE_RE = re.compile(r"\bdb\s+[+-]\s*\d", re.IGNORECASE)
 _FIRST_QUOTED_RE = re.compile(r'"([^"]*)"')
 _MODE_ONE_RE = re.compile(r"\bmode\s*=\s*1\s*;", re.IGNORECASE)
 _MODE_TWO_RE = re.compile(r"\bmode\s*=\s*2\s*;", re.IGNORECASE)
+_MODE_ANY_RE = re.compile(r"\bmode\s*=\s*[012]\s*;", re.IGNORECASE)
 _REMOTE_EXEC_CALL_RE = re.compile(
-    r"""\bremoteExec(?:Call)?\s*\[\s*(?:"([^"]*)"|'([^']*)')""",
+    r"""\bremoteExec(?:Call)?\s*(?:\[\s*(?:"([^"]*)"|'([^']*)')|(?:"([^"]*)"|'([^']*)'))""",
     re.IGNORECASE,
 )
+_FILE_PROP_RE = re.compile(r'\bfile\s*=\s*"([^"]*)"', re.IGNORECASE)
 
 
 def _strip_comments_preserve_newlines(code: str) -> str:
@@ -489,27 +672,6 @@ def _strip_comments_preserve_newlines(code: str) -> str:
     return _COMMENT_OR_STRING_RE.sub(replacer, code)
 
 
-def _read_config_text(config_path: Path) -> str | None:
-    """Lee un archivo de configuración tolerando UTF-8 (con/sin BOM) y Windows-1252."""
-    try:
-        raw = config_path.read_bytes()
-    except OSError:
-        return None
-    if raw.startswith(b"\xef\xbb\xbf"):
-        try:
-            return raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            pass
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        pass
-    try:
-        return raw.decode("windows-1252")
-    except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="replace")
-
-
 def _is_virtual_engine_path(raw_path: str, is_addon_config: bool) -> bool:
     """Indica si una ruta pertenece al motor/mods o es procedural (no en disco local)."""
     stripped = raw_path.strip()
@@ -518,21 +680,24 @@ def _is_virtual_engine_path(raw_path: str, is_addon_config: bool) -> bool:
     if stripped.startswith(("#(", "$")):
         return True
     norm = stripped.replace("\\", "/").lower()
-    if norm.startswith(("a3/", "/a3/")):
+    if norm.startswith(_VIRTUAL_MOD_PREFIXES):
         return True
     if is_addon_config and norm.startswith("/"):
         return True
     return False
 
 
-def _check_ogg_vorbis_header(ogg_path: Path) -> bool:
-    """Verifica que un archivo .ogg comience con OggS y contenga identificador vorbis."""
+def _check_ogg_vorbis_header(ogg_path: Path) -> Literal["ok", "invalid", "unreadable"]:
+    """Verifica que un archivo .ogg comience con OggS y contenga paquete de identificación Vorbis."""
     try:
         with ogg_path.open("rb") as fh:
             header = fh.read(64)
-    except OSError:
-        return False
-    return header.startswith(b"OggS") and b"vorbis" in header
+    except OSError as exc:
+        print(f"[WARN sqf_models] No se pudo leer archivo OGG '{ogg_path}': {exc}", file=sys.stderr)
+        return "unreadable"
+    if header.startswith(b"OggS") and b"\x01vorbis" in header:
+        return "ok"
+    return "invalid"
 
 
 def _extract_class_span(clean_text: str, class_name: str) -> tuple[int, int, str] | None:
@@ -570,6 +735,47 @@ def _extract_class_span(clean_text: str, class_name: str) -> tuple[int, int, str
                     return match.start(), body_start, clean_text[body_start:i]
         i += 1
     return None
+
+
+def _iter_class_spans(clean_text: str) -> list[tuple[str, int, int, str]]:
+    """Lista las clases de primer nivel dentro de clean_text con balanceo de llaves."""
+    spans: list[tuple[str, int, int, str]] = []
+    class_re = re.compile(r"\bclass\s+([A-Za-z0-9_]+)\b(?:\s*:\s*[A-Za-z0-9_]+)?\s*\{", re.IGNORECASE)
+    pos = 0
+    n = len(clean_text)
+    while pos < n:
+        match = class_re.search(clean_text, pos)
+        if match is None:
+            break
+        body_start = match.end()
+        depth = 1
+        i = body_start
+        in_string = False
+        body_end = -1
+        while i < n:
+            ch = clean_text[i]
+            if in_string:
+                if ch == '"':
+                    if i + 1 < n and clean_text[i + 1] == '"':
+                        i += 2
+                        continue
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        body_end = i
+                        break
+            i += 1
+        if body_end == -1:
+            break
+        spans.append((match.group(1), match.start(), body_start, clean_text[body_start:body_end]))
+        pos = body_end + 1
+    return spans
 
 
 def _strip_nested_braces(body: str) -> str:
@@ -618,6 +824,30 @@ def _extract_immediate_class_names(body: str) -> set[str]:
     }
 
 
+def _collect_cfgfunctions_file_overrides(clean_text: str) -> dict[int, str]:
+    """Mapea offset absoluto de propiedades `file` dentro de funciones CfgFunctions al `file` de su categoría padre."""
+    overrides: dict[int, str] = {}
+    cf = _extract_class_span(clean_text, "CfgFunctions")
+    if cf is None:
+        return overrides
+    _, cf_body_start, cf_body = cf
+    for _, _, tag_body_start, tag_body in _iter_class_spans(cf_body):
+        for _, _, cat_body_start, cat_body in _iter_class_spans(tag_body):
+            cat_imm = _strip_nested_braces(cat_body)
+            cat_file_match = _FILE_PROP_RE.search(cat_imm)
+            if cat_file_match is None:
+                continue
+            cat_dir = cat_file_match.group(1).strip()
+            if not cat_dir:
+                continue
+            for _, _, fn_body_start, fn_body in _iter_class_spans(cat_body):
+                fn_imm = _strip_nested_braces(fn_body)
+                for m in _FILE_PROP_RE.finditer(fn_imm):
+                    abs_start = cf_body_start + tag_body_start + cat_body_start + fn_body_start + m.start()
+                    overrides[abs_start] = cat_dir
+    return overrides
+
+
 def _is_pbo_packaged(cfg_path: Path, base_root: Path) -> bool:
     """Detecta si el proyecto o la ruta de configuración están empaquetados en PBO."""
     if any(part.lower().endswith(".pbo") for part in (*cfg_path.parts, *base_root.parts)):
@@ -632,7 +862,8 @@ def _is_pbo_packaged(cfg_path: Path, base_root: Path) -> bool:
                 for entry in addons_dir.iterdir():
                     if entry.is_file() and entry.suffix.lower() == ".pbo":
                         return True
-        except OSError:
+        except OSError as exc:
+            print(f"[WARN sqf_models] Error inspeccionando PBO en '{base_root}': {exc}", file=sys.stderr)
             return False
     return False
 
@@ -654,13 +885,15 @@ def _project_invokes_remote_command(
         for fname in sorted(filenames):
             if not fname.lower().endswith(".sqf"):
                 continue
-            text = _read_config_text(Path(cur_dir) / fname)
-            if text is None:
+            fpath = Path(cur_dir) / fname
+            text, err = read_text_robust(fpath)
+            if err is not None:
+                print(f"[WARN sqf_models] No se pudo leer '{fpath}' al auditar remoteExec: {err}", file=sys.stderr)
                 continue
             saw_readable_sqf = True
             clean_sqf = _strip_comments_preserve_newlines(text)
             for match in _REMOTE_EXEC_CALL_RE.finditer(clean_sqf):
-                target_name = (match.group(1) if match.group(1) is not None else match.group(2) or "").strip()
+                target_name = next((g for g in match.groups() if g is not None), "").strip()
                 if not target_name:
                     continue
                 low = target_name.lower()
@@ -676,18 +909,36 @@ def _project_invokes_remote_command(
 def audit_config_file(
     config_path: str | Path,
     project_root: str | Path | None = None,
+    _visited: set[Path] | None = None,
+    _depth: int = 0,
 ) -> list[SQFFinding]:
-    """Audita determinísticamente rutas, recursos OGG y CfgRemoteExec en description.ext/config.cpp."""
+    """Audita determinísticamente rutas, recursos OGG, #include y CfgRemoteExec en configs Arma 3."""
     cfg_path = Path(config_path)
     base_root = Path(project_root) if project_root is not None else cfg_path.parent
-    raw_text = _read_config_text(cfg_path)
-    if raw_text is None:
+    file_label = str(cfg_path)
+
+    resolved_cfg = cfg_path.resolve()
+    visited = _visited if _visited is not None else set()
+    if resolved_cfg in visited:
         return []
+    visited.add(resolved_cfg)
+
+    raw_text, read_err = read_text_robust(cfg_path)
+    if read_err is not None:
+        return [
+            SQFFinding(
+                severity="NO_VERIFICADO",
+                file=file_label,
+                line=0,
+                description=f"No se pudo leer archivo de configuración ({read_err})",
+                evidence=read_err,
+                discipline="Sistema",
+            )
+        ]
 
     clean = _strip_comments_preserve_newlines(raw_text)
     is_addon_config = cfg_path.name.lower() == "config.cpp"
     is_pbo = _is_pbo_packaged(cfg_path, base_root)
-    file_label = str(cfg_path)
     findings: list[SQFFinding] = []
 
     def check_path(
@@ -695,7 +946,8 @@ def audit_config_file(
         line_no: int,
         expect_dir_ok: bool,
         evidence: str,
-    ) -> None:
+        extra_base: str | None = None,
+    ) -> Path | None:
         has_non_ascii = any(ord(ch) > 127 for ch in val)
         if has_non_ascii:
             findings.append(
@@ -714,10 +966,19 @@ def audit_config_file(
             )
 
         if _is_virtual_engine_path(val, is_addon_config):
-            return
+            return None
 
         rel = val.lstrip("\\/").replace("\\", "/")
         candidate = cfg_path.parent / rel
+        if extra_base and not candidate.exists():
+            base_rel = extra_base.lstrip("\\/").replace("\\", "/")
+            alt = cfg_path.parent / base_rel / rel
+            if alt.exists():
+                candidate = alt
+            elif base_root != cfg_path.parent:
+                alt_root = base_root / base_rel / rel
+                if alt_root.exists():
+                    candidate = alt_root
         if base_root != cfg_path.parent and not candidate.exists():
             candidate = base_root / rel
 
@@ -762,8 +1023,22 @@ def audit_config_file(
                         discipline="Config",
                     )
                 )
-        elif candidate.is_file() and candidate.suffix.lower() == ".ogg":
-            if not _check_ogg_vorbis_header(candidate):
+            return None
+
+        if candidate.is_file() and candidate.suffix.lower() == ".ogg":
+            ogg_status = _check_ogg_vorbis_header(candidate)
+            if ogg_status == "unreadable":
+                findings.append(
+                    SQFFinding(
+                        severity="NO_VERIFICADO",
+                        file=file_label,
+                        line=line_no,
+                        description=f"No se pudo leer cabecera del archivo de audio '{val}'",
+                        evidence=evidence,
+                        discipline="Audio",
+                    )
+                )
+            elif ogg_status == "invalid":
                 findings.append(
                     SQFFinding(
                         severity="BLOQUEANTE",
@@ -777,6 +1052,7 @@ def audit_config_file(
                         discipline="Audio",
                     )
                 )
+        return candidate
 
     # Reglas A/B/C/D en sound[] = { "ruta", volumen, pitch }
     for match in _SOUND_ARRAY_RE.finditer(clean):
@@ -806,20 +1082,46 @@ def audit_config_file(
                     )
                 )
 
-    # Reglas A/B/C en propiedades de ruta única (incluye picture*)
+    # Reglas A/B/C en propiedades de ruta única (incluye picture* y file relativo en CfgFunctions)
+    cfgfunctions_overrides = _collect_cfgfunctions_file_overrides(clean)
     for match in _SINGLE_PATH_PROP_RE.finditer(clean):
         prop = match.group(1).lower()
         val = match.group(2)
         line_no = clean[: match.start()].count("\n") + 1
-        check_path(val, line_no, prop == "file", match.group(0).strip())
+        parent_dir = cfgfunctions_overrides.get(match.start()) if prop == "file" else None
+        check_path(val, line_no, prop == "file", match.group(0).strip(), extra_base=parent_dir)
 
-    # Reglas A/B en directivas #include "..."
+    # Reglas A/B y auditoría recursiva en directivas #include "..." / #include <...>
     for match in _INCLUDE_DIRECTIVE_RE.finditer(clean):
-        val = match.group(1)
+        val = match.group(1) if match.group(1) is not None else match.group(2)
+        is_quoted = match.group(1) is not None
         line_no = clean[: match.start()].count("\n") + 1
-        check_path(val, line_no, False, match.group(0).strip())
+        if not is_quoted and _is_virtual_engine_path(val, is_addon_config):
+            continue
+        inc_path = check_path(val, line_no, False, match.group(0).strip())
+        if inc_path is not None and inc_path.is_file():
+            if _depth < _MAX_INCLUDE_DEPTH:
+                findings.extend(
+                    audit_config_file(
+                        inc_path,
+                        project_root=base_root,
+                        _visited=visited,
+                        _depth=_depth + 1,
+                    )
+                )
+            else:
+                findings.append(
+                    SQFFinding(
+                        severity="NO_VERIFICADO",
+                        file=file_label,
+                        line=line_no,
+                        description=f"Límite de profundidad de #include ({_MAX_INCLUDE_DEPTH}) alcanzado en '{val}'",
+                        evidence=match.group(0).strip(),
+                        discipline="Config",
+                    )
+                )
 
-    # Reglas E y F: CfgRemoteExec (Commands omitido condicional + mode = 2 explícito)
+    # Reglas E y F: CfgRemoteExec (Commands omitido o sin mode explícito + mode = 2 explícito)
     cre = _extract_class_span(clean, "CfgRemoteExec")
     if cre is not None:
         cre_pos, cre_body_start, cre_body = cre
@@ -848,6 +1150,7 @@ def audit_config_file(
                     )
                 )
 
+        cmd_imm = ""
         if cmd_span is not None:
             _, cmd_body_start, cmd_body = cmd_span
             cmd_imm = _strip_nested_braces(cmd_body)
@@ -869,11 +1172,17 @@ def audit_config_file(
                     )
                 )
 
-        if fn_span is not None and _MODE_ONE_RE.search(fn_imm) and cmd_span is None:
+        commands_unrestricted = (cmd_span is None) or (not _MODE_ANY_RE.search(cmd_imm))
+        if fn_span is not None and _MODE_ONE_RE.search(fn_imm) and commands_unrestricted:
             allowed_fns = _extract_immediate_class_names(fn_span[2])
             scan_root = base_root if base_root.is_dir() else cfg_path.parent
             invokes_cmd, cmds = _project_invokes_remote_command(scan_root, allowed_fns)
             cre_line = clean[:cre_pos].count("\n") + 1
+            reason_clause = (
+                "omite 'class Commands'"
+                if cmd_span is None
+                else "declara 'class Commands' sin 'mode = 1;' explícito"
+            )
             if invokes_cmd:
                 findings.append(
                     SQFFinding(
@@ -881,8 +1190,8 @@ def audit_config_file(
                         file=file_label,
                         line=cre_line,
                         description=(
-                            "CfgRemoteExec define Functions con mode = 1 pero omite "
-                            f"'class Commands' y el proyecto invoca comandos remotos ({', '.join(cmds)}) "
+                            f"CfgRemoteExec define Functions con mode = 1 pero {reason_clause} "
+                            f"y el proyecto invoca comandos remotos ({', '.join(cmds)}) "
                             "(queda abierto en mode = 2 por defecto; declarar whitelist explícita en Commands) (P0 #5)"
                         ),
                         evidence="class CfgRemoteExec",
@@ -896,8 +1205,8 @@ def audit_config_file(
                         file=file_label,
                         line=cre_line,
                         description=(
-                            "CfgRemoteExec define Functions con mode = 1 pero omite "
-                            "'class Commands' (queda abierto en mode = 2 por defecto); "
+                            f"CfgRemoteExec define Functions con mode = 1 pero {reason_clause} "
+                            "(queda abierto en mode = 2 por defecto); "
                             "se recomienda declarar una whitelist explicita en Commands"
                         ),
                         evidence="class CfgRemoteExec",
@@ -905,8 +1214,17 @@ def audit_config_file(
                     )
                 )
 
-    findings.sort(key=lambda f: (f.line, f.severity))
-    return findings
+    # Deduplicar preservando orden y ordenar por línea/severidad
+    deduped: list[SQFFinding] = []
+    seen_keys: set[tuple[str, int, str, str, str]] = set()
+    for f in findings:
+        k = (f.file, f.line, f.severity, f.discipline, f.description)
+        if k not in seen_keys:
+            seen_keys.add(k)
+            deduped.append(f)
+
+    deduped.sort(key=lambda f: (f.line, f.severity, f.file))
+    return deduped
 
 
 def audit_project_configs(root: str | Path) -> list[SQFFinding]:
@@ -926,3 +1244,4 @@ def audit_project_configs(root: str | Path) -> list[SQFFinding]:
             if fname.lower() in _CONFIG_FILENAMES:
                 findings.extend(audit_config_file(Path(cur_dir) / fname, project_root=root_path))
     return findings
+

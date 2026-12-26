@@ -148,3 +148,46 @@ def test_wiki_cache_compact_size_and_required_entries() -> None:
 
     assert "| `addAction` | AG | EL |" in text
     assert "| `createUnit` | AL | EG |" in text
+
+
+def test_sync_cache_aborts_without_modifying_on_missing_dataset(tmp_path: Path) -> None:
+    """Si falta a3ref válido, sync_cache aborta con NO_VERIFICADO sin alterar wiki-cache.md."""
+    import hashlib
+
+    sqf_wiki_reader.clear_caches()
+    empty_wiki = tmp_path / "empty_wiki"
+    empty_wiki.mkdir()
+    cache_file = tmp_path / "wiki-cache.md"
+    _write_compact_cache(cache_file, [f"cmd_{i}" for i in range(31)])
+    before_sha = hashlib.sha256(cache_file.read_bytes()).hexdigest()
+
+    ok, msg = sync_wiki_cache.sync_cache(cache_file, dry_run=False, wiki_path=str(empty_wiki))
+    after_sha = hashlib.sha256(cache_file.read_bytes()).hexdigest()
+    assert not ok
+    assert "NO_VERIFICADO" in msg
+    assert after_sha == before_sha
+
+
+def test_sync_cache_preserves_double_pipe_in_backticks(tmp_path: Path) -> None:
+    """Celdas que contienen || dentro de backticks no rompen la división de columnas."""
+    sqf_wiki_reader.clear_caches()
+    cmds = [f"cmd_{i}" for i in range(31)]
+    wiki_dir = tmp_path / "wiki_data"
+    cache_file = tmp_path / "wiki-cache.md"
+    _write_fake_wiki(wiki_dir, cmds)
+
+    header = [
+        "# Caché compacta",
+        "",
+        "| Comando / Slug | Arg (AL/AG) | Efecto (EL/EG) | Nota |",
+        "|---|---|---|---|",
+    ]
+    rows = [f"| `{cmds[0]}` | - | - | Operador `a || b` seguro. |"] + [
+        f"| `{name}` | - | - | Nota para {name}. |" for name in cmds[1:]
+    ]
+    cache_file.write_text("\n".join(header + rows) + "\n", encoding="utf-8")
+
+    ok, msg = sync_wiki_cache.sync_cache(cache_file, dry_run=False, wiki_path=str(wiki_dir))
+    assert ok, msg
+    updated = cache_file.read_text(encoding="utf-8")
+    assert "| `cmd_0` | AG | EL | Operador `a || b` seguro. |" in updated

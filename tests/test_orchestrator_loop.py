@@ -64,7 +64,7 @@ def test_t09_abort_writes_failed_state(tmp_path: Path):
         dry_run=False,
         max_iterations=3,
     )
-    assert rc1 == 0
+    assert rc1 == 20
 
     # Iteración 2: continúa, falla y guarda estado para iteración 3
     rc2 = run_orchestrator(
@@ -75,7 +75,7 @@ def test_t09_abort_writes_failed_state(tmp_path: Path):
         continuar=True,
         max_iterations=3,
     )
-    assert rc2 == 0
+    assert rc2 == 20
 
     # Iteración 3: alcanza límite máximo de 3 iteraciones, escribe estado fallido y retorna código 1
     rc3 = run_orchestrator(
@@ -137,3 +137,89 @@ def test_linter_timeout_returns_no_verificado(tmp_path: Path, capsys: pytest.Cap
     state_data = json.loads(state_file.read_text(encoding="utf-8"))
     assert state_data.get("status") == "NO_VERIFICADO"
     assert any(f.get("severity") == "NO_VERIFICADO" for f in state_data.get("findings", []))
+
+
+def test_continuar_delivers_previous_notes_and_archives_uniquely(tmp_path: Path):
+    """--continuar lee notas_revision.txt antes de archivarla y los archivos archivados no se sobrescriben."""
+    plugin_root = Path(__file__).resolve().parent.parent
+    fake_linter = plugin_root / "tests" / "fixtures" / "fake_linter.py"
+    prompts: list[str] = []
+
+    def agent(prompt: str) -> str:
+        prompts.append(prompt)
+        return "SYNTAX_ERROR // still broken"
+
+    rc1 = run_orchestrator(
+        work_dir=str(tmp_path),
+        linter_executable=str(fake_linter),
+        agent_func=agent,
+        dry_run=False,
+        max_iterations=3,
+    )
+    assert rc1 == 20
+    notes_path = tmp_path / "notas_revision.txt"
+    assert notes_path.exists()
+    notes_marker = "MARCA_UNICA_NOTA_ITER_1"
+    notes_path.write_text(notes_path.read_text(encoding="utf-8") + f"\n{notes_marker}\n", encoding="utf-8")
+
+    rc2 = run_orchestrator(
+        work_dir=str(tmp_path),
+        linter_executable=str(fake_linter),
+        agent_func=agent,
+        dry_run=False,
+        continuar=True,
+        max_iterations=3,
+    )
+    assert rc2 == 20
+    assert notes_marker in prompts[1]
+
+    rc3 = run_orchestrator(
+        work_dir=str(tmp_path),
+        linter_executable=str(fake_linter),
+        agent_func=agent,
+        dry_run=False,
+        continuar=True,
+        max_iterations=3,
+    )
+    assert rc3 == 1
+    archived_dir = tmp_path / "archived_notes"
+    archived_files = list(archived_dir.glob("notas_revision_*.txt"))
+    assert len(archived_files) == 2
+
+
+def test_corrupt_or_non_dict_state_json_returns_error(tmp_path: Path):
+    """Un estado corrupto o JSON no-objeto debe fallar explícitamente con código 1."""
+    state_file = tmp_path / "orchestrator_state.json"
+    state_file.write_text("{json invalido", encoding="utf-8")
+    rc_bad = run_orchestrator(
+        work_dir=str(tmp_path),
+        continuar=True,
+        agent_func=lambda _p: "private _ok = true;",
+    )
+    assert rc_bad == 1
+
+    state_file.write_text('["lista", "invalida"]', encoding="utf-8")
+    rc_list = run_orchestrator(
+        work_dir=str(tmp_path),
+        continuar=True,
+        agent_func=lambda _p: "private _ok = true;",
+    )
+    assert rc_list == 1
+
+
+def test_mode_none_triage_escalates_instead_of_defaulting_to_micro(tmp_path: Path):
+    """Con mode=None, el orquestador aplica triage real y escala a Estándar cuando hay señales MP."""
+    captured_prompts: list[str] = []
+    plugin_root = Path(__file__).resolve().parent.parent
+    fake_linter = plugin_root / "tests" / "fixtures" / "fake_linter.py"
+
+    rc = run_orchestrator(
+        work_dir=str(tmp_path),
+        linter_executable=str(fake_linter),
+        input_code='[] remoteExec ["hint", 0];\n',
+        mode=None,
+        agent_func=lambda p: (captured_prompts.append(p) or "private _ok = true;"),
+    )
+    assert rc == 0
+    assert captured_prompts
+    assert "Estándar" in captured_prompts[0]

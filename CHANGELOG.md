@@ -4,6 +4,53 @@ Todas las novedades relevantes de este plugin se documentan aquí.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el versionado
 semántico ([SemVer](https://semver.org/lang/es/)).
 
+## [2.2.0] — 2026-12-26
+
+Endurecimiento de confiabilidad operativa, eliminación de falsos positivos/negativos y fallos silenciados en los 6 scripts productivos, tipado `mypy` estricto, reglas ampliadas de `ruff`, paridad de versiones y cobertura de regresión en perfiles completo y degradado (solo lectura).
+
+### Añadido
+
+- **Validación recursiva de `#include` y mejoras en `audit_config_file` (`scripts/sqf_models.py`)**:
+  - Resolución recursiva de `#include "..."` / `<...>` con protección contra ciclos (`_visited`) y límite de profundidad (`_MAX_INCLUDE_DEPTH = 8`).
+  - Detección de `remoteExec "cmd"` sin corchetes, `class Commands {}` sin `mode` explícito, rutas virtuales de mods (`\z\ace\...`, `\x\...`, `\rhsusf\...`, etc.) y `file` relativo dentro de `CfgFunctions`.
+  - Lectura robusta (`read_text_robust`: UTF-8 BOM, UTF-16 LE/BE, UTF-8, Windows-1252) con reporte explícito `NO_VERIFICADO` ante archivos o `.ogg` ilegibles.
+- **Nuevas utilidades compartidas y contratos explícitos**:
+  - `split_markdown_row` y `_escape_like` en `scripts/sqf_wiki_reader.py`; esquema SQLite `1.1` con clave primaria compuesta `(key, kind)` en `symbols` (`scripts/wiki_db_builder.py`).
+  - `tests/test_version_parity.py` validando paridad exacta de versión entre `plugin.json`, `pyproject.toml`, `README.md` y `CHANGELOG.md`, además de ausencia de cachés/`*.pyc`.
+
+### Cambiado
+
+- **Códigos de salida diferenciados (`BREAKING` respecto a ambigüedades previas)**:
+  - `scripts/run_sqflint.py`: exit `4` para inventario/directorio vacío (separado de exit `3` cuando `sqflint` no está disponible) y exit `2` para argumentos inválidos.
+  - `scripts/sqf_orchestrator.py`: exit `20` (`EXIT_IN_PROGRESS` / `ESTADO: EN_PROGRESO`) cuando quedan bloqueantes con iteraciones pendientes; exit `10` (`EXIT_UNVERIFIED`) ante `NO_VERIFICADO` en config-only, `--mode-query` con error de lectura o `rc in (3, 4)` con motivo real.
+- **Escalado de triage y correlación Ítem 9 (`scripts/sqf_models.py`, `scripts/sqf_orchestrator.py`)**:
+  - `MICRO_MAX_LINES = 50`, escalado automático a `Estándar` (`> 50` líneas) y `Completo` (`>= 4` archivos, `>= 3` módulos, o `>= 2` archivos con señales JIP/HC/persistencia) cuando no hay `--mode` explícito.
+  - Correlación por ruta completa normalizada en `compute_item_9_report` (evita colisiones entre `a/init.sqf` y `b/init.sqf`).
+- **Seguridad y atomicidad en caché/SQLite (`scripts/sqf_wiki_reader.py`, `scripts/wiki_db_builder.py`, `scripts/sync_wiki_cache.py`)**:
+  - Conexión SQLite en modo solo lectura (`mode=ro`, fallback `immutable=1`) e importación sin E/S (`DEFAULT_WIKI_PATH` diferido).
+  - Construcción atómica de SQLite (`tempfile.mkstemp` + `PRAGMA integrity_check` + `replace`) y verificación de paridad al 100 % de los 5 JSON de `a3ref`.
+  - Escritura atómica y respaldo con microsegundos en `sync_wiki_cache.py`; aborto honesto (`NO_VERIFICADO`) si falta `a3ref` o hay `0` filas verificadas.
+  - `update_wiki` sincroniza solo `[root]` por defecto (`include_parent=False`, opt-in `--include-parent`).
+  - `pyproject.toml` y `requirements-dev.txt`: retirada de `platformdirs` huérfano, incorporación de `mypy>=1.10.0` en desarrollo, reglas `ruff` ampliadas (`B`, `BLE`, `S110`, `S112`, `UP`, `PLW1510`) y override `mypy` para `sqf.*`.
+  - `.github/workflows/ci.yml`: añadidas compuertas de `mypy skills/arma3-sqf-review/scripts`, bloqueo de capturas ciegas `except Exception:`/`except:` y `tests/test_version_parity.py` en la etapa estructural.
+- **`SKILL.md`**: etiquetas de bloque de código actualizadas de `bat` a `bash` preservando el presupuesto combinado.
+
+### Corregido
+
+- **Falsos positivos y aislamiento en linter (`scripts/run_sqflint.py`, `scripts/sqf_models.py`)**:
+  - `evaluate_token_scope` sensible a mayúsculas/minúsculas corregido (`re.IGNORECASE`), variables globales sin `_` ya no se consideran locales sin `private`/`params`, y expresiones de valor/retorno ya no se marcan en posición de comando.
+  - Propagación de `wiki_path` en `parse_sqflint_output`, `ScopeStatus.INDETERMINATE` sin inventar `BLOQUEANTE (Scope)`, y aislamiento de excepciones por archivo sin borrar hallazgos de otros archivos.
+- **Fallos silenciados eliminados**: reemplazadas todas las capturas ciegas `except Exception: pass` en los scripts productivos por excepciones específicas y advertencias trazables en `stderr`; `lookup_syntax_symbol` ya no hace fallback si SQLite válido responde `None`; `load_wiki_cache_md` no descarta filas con la palabra `"Comando"` ni rompe celdas con `||` en backticks.
+- **Compatibilidad Windows en SQLite (`scripts/sqf_wiki_reader.py`, `tests/test_sqf_wiki_reader.py`)**: URI solo lectura construida con `Path.as_uri()` (seguro con rutas Windows y espacios) y cierre explícito de conexiones antes de `chmod` o reemplazo (`clear_caches()` / `contextlib.closing`).
+- **Continuación de notas (`scripts/sqf_orchestrator.py`)**: lectura de `notas_revision.txt` antes de archivarla (timestamp con microsegundos) y validación estricta de `isinstance(loaded_state, dict)`.
+
+### Eliminado
+
+- Flag muerto `--jobs` en `scripts/wiki_db_builder.py`.
+- Dependencia de desarrollo no utilizada `platformdirs>=4.0.0` en `pyproject.toml` y `requirements-dev.txt`.
+
+---
+
 ## [2.1.0] — 2026-12-21
 
 Auditoría determinista de integridad de rutas, recursos de audio y configuración `CfgRemoteExec` en `description.ext` y `config.cpp`, junto con alineación documental de los subagentes y referencias SSOT (sin modificar `SKILL.md` ni `rules/AGENTS.md`; presupuesto preservado en `7631 / 7680 B`).
@@ -109,6 +156,7 @@ Versión estable inicial del plugin `arma3-sqf-review` para Antigravity.
 - **Soporte de réplica offline BIKI (`a3ref`)**: utilidades `sqf_wiki_reader.py` y `sync_wiki_cache.py` con degradación honesta a `NO VERIFICADO`.
 - **Higiene de repositorio y CI**: `pyproject.toml` con extras `linter` y `dev`, `.gitattributes`, `.gitignore`, `CONTRIBUTING.md`, plantillas de issues, configuración de `ruff` y suite inicial de 48 pruebas unitarias y de integración.
 
+[2.2.0]: https://github.com/TouristicAsp44/Arma3-SQF-review/releases/tag/v2.2.0
 [2.1.0]: https://github.com/TouristicAsp44/Arma3-SQF-review/releases/tag/v2.1.0
 [2.0.0]: https://github.com/TouristicAsp44/Arma3-SQF-review/releases/tag/v2.0.0
 [1.1.0]: https://github.com/TouristicAsp44/Arma3-SQF-review/releases/tag/v1.1.0

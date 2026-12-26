@@ -506,3 +506,218 @@ def test_18_empty_wiki_path_isolated_honest_diagnostic(tmp_path: Path, capsys):
             assert f"'{arg}' no está presente en wiki-cache.md" not in captured.err
     finally:
         clear_caches()
+
+
+def test_19_sqlite_readonly_and_corrupt_warns_stderr(tmp_path: Path, capsys):
+    """19. SQLite de solo lectura funciona y un archivo SQLite corrupto emite [WARN sqf_wiki_reader] en stderr."""
+    import os
+
+    clear_caches()
+    data_dir = tmp_path / "a3ref_data"
+    db_path = tmp_path / "ro_wiki.db"
+    _create_mini_a3ref_dataset(data_dir)
+    wiki_db_builder.build_db(data_dir, db_path, enable_fts=True)
+    os.chmod(db_path, 0o444)
+
+    try:
+        hit = get_command("setPos", db_path=db_path)
+        assert hit is not None
+        assert hit["canonical_name"] == "setPos"
+    finally:
+        clear_caches()
+        os.chmod(db_path, 0o644)
+
+    corrupt_db = tmp_path / "corrupt.db"
+    corrupt_db.write_bytes(b"NOT A SQLITE DATABASE" * 10)
+    empty_wiki = tmp_path / "empty_wiki"
+    empty_wiki.mkdir()
+    try:
+        res = lookup_syntax_symbol("setPos", data_dir=empty_wiki, db_path=corrupt_db)
+        assert res is None
+        err = capsys.readouterr().err
+        assert "[WARN sqf_wiki_reader]" in err
+    finally:
+        clear_caches()
+
+
+def test_20_lookup_syntax_symbol_valid_sqlite_miss_no_fallback(tmp_path: Path):
+    """20. Si una base SQLite válida responde None, lookup_syntax_symbol no cae a JSON ni wiki-cache.md."""
+    clear_caches()
+    data_dir = tmp_path / "a3ref_data"
+    db_path = tmp_path / "arma3_wiki.db"
+    _create_mini_a3ref_dataset(data_dir)
+    wiki_db_builder.build_db(data_dir, db_path, enable_fts=True)
+    try:
+        # remoteExec está en wiki-cache.md, pero NO en este mini SQLite válido
+        assert lookup_syntax_symbol("remoteExec", db_path=db_path) is None
+    finally:
+        clear_caches()
+
+
+def test_21_load_wiki_cache_md_preserves_comando_word_and_double_pipe(tmp_path: Path):
+    """21. load_wiki_cache_md no descarta filas que contienen 'Comando' ni rompe celdas con ||."""
+    clear_caches()
+    cache = tmp_path / "cache.md"
+    cache.write_text(
+        "# Test\n\n"
+        "| Comando / Slug | Arg (AL/AG) | Efecto (EL/EG) | Nota |\n"
+        "|---|---|---|---|\n"
+        "| `myComando` | AG | EL | Usa `a || b` como operador. |\n",
+        encoding="utf-8",
+    )
+    entries = sqf_wiki_reader.load_wiki_cache_md(cache)
+    assert "mycomando" in entries
+    assert entries["mycomando"]["verification_status"] == "SIN_REPLICA"
+    assert "a || b" in entries["mycomando"]["summary"]
+
+
+def test_22_search_wiki_like_escape_and_defensive_copies(tmp_path: Path):
+    """22. search_wiki escapa '_' en LIKE (sin FTS) y get_command/get_function retornan copias defensivas."""
+    clear_caches()
+    data_dir = tmp_path / "a3ref_data"
+    db_path = tmp_path / "nofs_wiki.db"
+    _create_mini_a3ref_dataset(data_dir)
+    wiki_db_builder.build_db(data_dir, db_path, enable_fts=False)
+    try:
+        # '_' no debe actuar como comodín que coincida con 'setPos'
+        hits = sqf_wiki_reader.search_wiki("set_os", db_path=db_path)
+        assert not any(h.get("name") == "setPos" for h in hits)
+
+        cmd1 = get_command("setPos", db_path=db_path)
+        assert cmd1 is not None
+        cmd1["name"] = "MUTATED"
+        cmd2 = get_command("setPos", db_path=db_path)
+        assert cmd2 is not None
+        assert cmd2["name"] == "setPos"
+
+        fn1 = get_function("BIS_fnc_spawnGroup", db_path=db_path)
+        assert fn1 is not None
+        fn1["name"] = "MUTATED_FN"
+        fn2 = get_function("BIS_fnc_spawnGroup", db_path=db_path)
+        assert fn2 is not None
+        assert fn2["name"] == "BIS_fnc_spawnGroup"
+    finally:
+        clear_caches()
+
+
+def test_23_update_wiki_default_syncs_root_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """23. update_wiki sincroniza únicamente root por defecto (sin tocar root.parent)."""
+    parent_repo = tmp_path / "parent"
+    child_repo = parent_repo / "data"
+    (parent_repo / ".git").mkdir(parents=True)
+    (child_repo / ".git").mkdir(parents=True)
+
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        seen_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(sqf_wiki_reader.subprocess, "run", fake_run)
+    ok, _msg = sqf_wiki_reader.update_wiki(data_dir=child_repo)
+    assert ok
+    assert all(str(child_repo) in cmd for cmd in seen_cmds)
+    assert not any(cmd[2] == str(parent_repo) for cmd in seen_cmds if len(cmd) > 2)
+
+
+def test_24_atomic_build_db_composite_pk_and_full_parity(tmp_path: Path):
+    """24. build_db es atómico, soporta PK compuesta (key, kind) y verify_db_parity valida más allá del índice 50."""
+    import contextlib
+    import hashlib
+    import sqlite3
+
+    data_dir = tmp_path / "a3ref_data"
+    db_path = tmp_path / "wiki.db"
+    _create_mini_a3ref_dataset(data_dir)
+
+    # Añadir colisión intencional command/function + 60 comandos totales
+    cmds = json.loads((data_dir / "commands.json").read_text(encoding="utf-8"))
+    fns = json.loads((data_dir / "functions.json").read_text(encoding="utf-8"))
+    syn = json.loads((data_dir / "syntax.json").read_text(encoding="utf-8"))
+    idx = json.loads((data_dir / "index.json").read_text(encoding="utf-8"))
+
+    cmds["items"].append(
+        {
+            "name": "collisionSym",
+            "title": "collisionSym",
+            "type": "command",
+            "status": "ok",
+            "locality": {"argument": "global", "effect": "global"},
+            "url": "https://example.invalid/cmd_collision",
+        }
+    )
+    fns["items"].append(
+        {
+            "name": "collisionSym",
+            "title": "collisionSym",
+            "type": "function",
+            "status": "ok",
+            "url": "https://example.invalid/fn_collision",
+        }
+    )
+    syn["commands"]["collisionsym"] = {"name": "collisionSym", "status": "ok", "forms": ["unary"]}
+    syn["functions"]["collisionsym"] = {"name": "collisionSym", "status": "ok", "forms": ["function"]}
+    idx["items"].append({"name": "collisionSym", "type": "command", "status": "ok"})
+    idx["items"].append({"name": "collisionSym", "type": "function", "status": "ok"})
+    for i in range(60):
+        name = f"bulkCmd{i:02d}"
+        cmds["items"].append(
+            {
+                "name": name,
+                "title": name,
+                "type": "command",
+                "status": "ok",
+                "locality": {"argument": "local", "effect": "local"},
+                "url": f"https://example.invalid/{name}",
+            }
+        )
+        syn["commands"][name.lower()] = {"name": name, "status": "ok", "forms": ["unary"]}
+        idx["items"].append({"name": name, "type": "command", "status": "ok"})
+
+    (data_dir / "commands.json").write_text(json.dumps(cmds), encoding="utf-8")
+    (data_dir / "functions.json").write_text(json.dumps(fns), encoding="utf-8")
+    (data_dir / "syntax.json").write_text(json.dumps(syn), encoding="utf-8")
+    (data_dir / "index.json").write_text(json.dumps(idx), encoding="utf-8")
+
+    meta = wiki_db_builder.build_db(data_dir, db_path, enable_fts=True)
+    assert meta["schema_version"] == "1.1"
+    ok, errs = wiki_db_builder.verify_db_parity(db_path, data_dir)
+    assert ok, errs
+
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        kinds = {
+            r[0]
+            for r in conn.execute("SELECT kind FROM symbols WHERE key = 'collisionsym'").fetchall()
+        }
+    assert kinds == {"command", "function"}
+
+    # Divergencia más allá del índice 50 debe ser detectada por verify_db_parity
+    cmds_mut = json.loads((data_dir / "commands.json").read_text(encoding="utf-8"))
+    cmds_mut["items"][-1]["url"] = "https://example.invalid/CHANGED_URL"
+    (data_dir / "commands.json").write_text(json.dumps(cmds_mut), encoding="utf-8")
+    ok_div, errs_div = wiki_db_builder.verify_db_parity(db_path, data_dir)
+    assert not ok_div
+    assert errs_div
+
+    # Build con JSON corrupto no destruye la DB previa
+    prev_sha = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    (data_dir / "commands.json").write_text("{corrupt json", encoding="utf-8")
+    with pytest.raises((json.JSONDecodeError, ValueError, RuntimeError)):
+        wiki_db_builder.build_db(data_dir, db_path, enable_fts=True)
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == prev_sha
+
+    # Directorio vacío falla verify_db_parity
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    ok_empty, errs_empty = wiki_db_builder.verify_db_parity(db_path, empty_dir)
+    assert not ok_empty
+    assert errs_empty
+
+
+def test_25_wiki_reader_main_no_args_exits_2():
+    """25. Invocar sqf_wiki_reader.main sin argumentos devuelve código de salida 2."""
+    with pytest.raises(SystemExit) as excinfo:
+        sqf_wiki_reader.main([])
+    assert excinfo.value.code == 2

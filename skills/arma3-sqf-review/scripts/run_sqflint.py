@@ -8,7 +8,10 @@ Códigos de salida:
   1: ERRORES (se detectaron errores de sintaxis en uno o más archivos)
   2: Error de argumentos o ruta no encontrada
   3: SQFLINT_NO_DISPONIBLE (el linter no está instalado ni accesible)
+  4: Inventario vacío (no se encontraron archivos .sqf)
 """
+from __future__ import annotations
+
 import glob
 import os
 import re
@@ -16,6 +19,13 @@ import shutil
 import site
 import subprocess
 import sys
+from pathlib import Path
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from sqf_models import read_text_robust  # noqa: E402
 
 try:
     import sqf.analyzer as sqf_analyzer
@@ -29,8 +39,10 @@ except ImportError:
     SQFWarning = None
     sqf_parse = None
 
+_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", "venv", "node_modules"})
 
-def locate_sqflint():
+
+def locate_sqflint() -> list[str] | None:
     """
     Localiza el ejecutable o comando de sqflint en el sistema siguiendo una cascada multiplataforma:
     1. Invocación como módulo python en el intérprete actual (sys.executable -m sqflint).
@@ -52,7 +64,7 @@ def locate_sqflint():
             return [exe]
 
     # 3. Búsqueda en rutas de usuario y prefijos del intérprete
-    candidates = []
+    candidates: list[str] = []
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA", "")
         if appdata:
@@ -92,7 +104,7 @@ def locate_sqflint():
     return None
 
 
-def parse_error_line(file_path, line):
+def parse_error_line(file_path: str, line: str) -> str:
     """
     Parsea una línea de salida de sqflint con formato [line,col]:error:msg o [line,col]:warning:msg
     y la formatea como archivo:línea: nivel: mensaje.
@@ -100,7 +112,6 @@ def parse_error_line(file_path, line):
     m = re.match(r"^\[(\d+),\s*(\d+)\]:(?:(error|warning):)?(.*)$", line, re.IGNORECASE)
     if m:
         line_num = m.group(1)
-        # col_num ignorado en formato canónico archivo:línea: nivel: mensaje
         level = (m.group(3) or "error").lower()
         msg = m.group(4).strip()
         return f"{file_path}:{line_num}: {level}: {msg}"
@@ -110,14 +121,15 @@ def parse_error_line(file_path, line):
 
 
 def _collect_target_files(target: str) -> list[str]:
-    files = []
+    files: list[str] = []
     if os.path.isdir(target):
-        for root, _, filenames in os.walk(target):
+        for root, dirnames, filenames in os.walk(target):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
             for f in sorted(filenames):
                 if f.lower().endswith(".sqf"):
                     files.append(os.path.join(root, f))
         files.sort()
-    else:
+    elif target.lower().endswith(".sqf"):
         files.append(target)
     return files
 
@@ -125,36 +137,50 @@ def _collect_target_files(target: str) -> list[str]:
 def _lint_single_file(f: str, sqflint_cmd: list[str]) -> tuple[str, list[str], list[str], bool]:
     if HAS_SQF_ENGINE and sqflint_cmd == [sys.executable, "-m", "sqflint"]:
         # Análisis directo en proceso: máxima portabilidad y velocidad multiplataforma
-        try:
-            with open(f, "r", encoding="utf-8", errors="replace") as sqf_file:
-                code_text = sqf_file.read()
-            lines = []
-            has_parser_error = False
+        code_text, read_err = read_text_robust(f)
+        if read_err is not None:
+            output = f"[1,0]:error:Excepción al ejecutar sqflint: {read_err}"
+            rc = 1
+        else:
+            lines: list[str] = []
+            has_analyzer_error = False
             try:
+                assert sqf_parse is not None and sqf_analyzer is not None
                 res = sqf_parse(code_text)
                 for e in sqf_analyzer.analyze(res).exceptions:
-                    pos_line = e.position[0]
-                    pos_col = e.position[1] - 1
-                    level = "warning" if (SQFWarning and isinstance(e, SQFWarning)) else "error"
-                    lines.append(f"[{pos_line},{pos_col}]:{level}:{e.message}")
-                    if SQFParserError and isinstance(e, SQFParserError):
-                        has_parser_error = True
-            except SQFParserError as e:
-                pos_line = e.position[0]
-                pos_col = e.position[1] - 1
-                lines.append(f"[{pos_line},{pos_col}]:error:{e.message}")
-                has_parser_error = True
-            output = "\n".join(lines).strip()
-            rc = 1 if has_parser_error else 0
-        except Exception as ex:
-            output = f"Excepción al ejecutar sqflint: {ex}"
-            rc = 1
+                    pos = getattr(e, "position", (1, 1))
+                    pos_line = pos[0]
+                    pos_col = pos[1] - 1
+                    is_warning = bool(SQFWarning and isinstance(e, SQFWarning))
+                    level = "warning" if is_warning else "error"
+                    message = getattr(e, "message", str(e))
+                    lines.append(f"[{pos_line},{pos_col}]:{level}:{message}")
+                    if not is_warning:
+                        has_analyzer_error = True
+                output = "\n".join(lines).strip()
+                rc = 1 if has_analyzer_error else 0
+            except (OSError, ValueError, RuntimeError, TypeError, AttributeError, IndexError, KeyError) as ex:
+                output = f"[1,0]:error:Excepción al ejecutar sqflint: {ex}"
+                rc = 1
+            except BaseException as ex:
+                if SQFParserError and isinstance(ex, SQFParserError):
+                    pos = getattr(ex, "position", (1, 1))
+                    pos_line = pos[0]
+                    pos_col = pos[1] - 1
+                    message = getattr(ex, "message", str(ex))
+                    output = f"[{pos_line},{pos_col}]:error:{message}"
+                    rc = 1
+                elif isinstance(ex, Exception):
+                    output = f"[1,0]:error:Excepción al ejecutar sqflint: {ex}"
+                    rc = 1
+                else:
+                    raise
     else:
-        cmd = sqflint_cmd + ["-e", "e", f]
+        cmd = [*sqflint_cmd, "-e", "e", os.path.abspath(f)]
         sub_env = os.environ.copy()
         sub_env["PYTHONUTF8"] = "1"
         try:
-            res = subprocess.run(
+            res_proc = subprocess.run(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -165,14 +191,14 @@ def _lint_single_file(f: str, sqflint_cmd: list[str]) -> tuple[str, list[str], l
                 check=False,
                 timeout=30,
             )
-            output = res.stdout.strip()
-            rc = res.returncode
+            output = res_proc.stdout.strip()
+            rc = res_proc.returncode
         except (subprocess.SubprocessError, OSError) as ex:
-            output = f"Excepción al ejecutar sqflint: {ex}"
+            output = f"[1,0]:error:Excepción al ejecutar sqflint: {ex}"
             rc = 1
 
-    file_lines = []
-    file_errors = []
+    file_lines: list[str] = []
+    file_errors: list[str] = []
     if output:
         for line in output.splitlines():
             s_line = line.strip()
@@ -185,7 +211,8 @@ def _lint_single_file(f: str, sqflint_cmd: list[str]) -> tuple[str, list[str], l
 
     has_error = (rc != 0) or any(re.search(r":\s*error:", line_item, re.IGNORECASE) for line_item in file_lines)
     if has_error:
-        status_tag = f"ERRORES (exit {rc})"
+        effective_rc = rc if rc != 0 else 1
+        status_tag = f"ERRORES (exit {effective_rc})"
         if not file_lines and rc != 0:
             file_errors.append(f"{f}:1: error: Error de sintaxis desconocido (exit {rc})")
             file_lines.append(file_errors[-1])
@@ -200,7 +227,7 @@ def _emit_linter_results(
     error_lines: list[str],
     total_files: int,
     total_with_errors: int,
-) -> None:
+) -> int:
     if total_with_errors == 0:
         print("ESTADO: SIN ERRORES")
         print(f"Total archivos analizados: {total_files}")
@@ -229,37 +256,39 @@ def _emit_linter_results(
         sys.exit(1)
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8")
-        except (AttributeError, OSError):
-            pass
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8")
+            except (AttributeError, OSError) as exc:
+                print(f"[WARN run_sqflint] No se pudo reconfigurar stdout a UTF-8: {exc}", file=sys.stderr)
 
     args = sys.argv[1:] if argv is None else argv
     if len(args) < 1:
         print("Uso: python run_sqflint.py <archivo.sqf | directorio>")
-        return 1
+        sys.exit(2)
 
     target = args[0]
     if not os.path.exists(target):
         print(f"ERROR: La ruta '{target}' no existe.")
         sys.exit(2)
 
+    files = _collect_target_files(target)
+    if not files:
+        print(f"ESTADO: NO SE ENCONTRARON ARCHIVOS .sqf EN '{target}'")
+        print("El analisis no se ejecuto. Reportar como NO VERIFICADO, nunca como PASA.")
+        sys.exit(4)
+
     sqflint_cmd = locate_sqflint()
     if not sqflint_cmd:
         print("SQFLINT_NO_DISPONIBLE (instala con: pip install sqflint, o preinstálalo fuera del sandbox)")
         sys.exit(3)
 
-    files = _collect_target_files(target)
-    if not files:
-        print(f"ESTADO: NO SE ENCONTRARON ARCHIVOS .sqf EN '{target}'")
-        print("El analisis no se ejecuto. Reportar como NO VERIFICADO, nunca como PASA.")
-        sys.exit(3)
-
     total_with_errors = 0
-    detailed_results = []
-    error_lines = []
+    detailed_results: list[tuple[str, str, list[str]]] = []
+    error_lines: list[str] = []
 
     for f in files:
         status_tag, file_lines, file_errors, has_error = _lint_single_file(f, sqflint_cmd)
@@ -268,8 +297,9 @@ def main(argv=None):
         error_lines.extend(file_errors)
         detailed_results.append((f, status_tag, file_lines))
 
-    _emit_linter_results(detailed_results, error_lines, len(files), total_with_errors)
+    return _emit_linter_results(detailed_results, error_lines, len(files), total_with_errors)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
+
